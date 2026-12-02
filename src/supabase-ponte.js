@@ -129,7 +129,51 @@ window.ocAbrir = async function(){
     if (document.hidden) { saiu = Date.now(); return; }
     if (ls.get('oc-fid') && saiu && Date.now() - saiu > 5 * 60 * 1000) { await esperaFaceId(); fechaGate(); }
   });
+  bancos();
   return criaDb(data[0].casa_id);
 };
+
+/* ---------- Bancos (Pluggy): espelho somente leitura ---------- */
+const brl = v => (v == null ? '—' : Number(v).toLocaleString('pt-BR', { style:'currency', currency:'BRL' }));
+const quando = d => { if (!d) return '—'; const x = new Date(d); return x.toLocaleDateString('pt-BR', { day:'2-digit', month:'2-digit' }) + ' ' + x.toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit' }); };
+async function bancos(){
+  const nav = document.querySelector('nav.tabs'); if (!nav || document.getElementById('ocBancos')) return;
+  const box = document.createElement('details'); box.id = 'ocBancos';
+  box.style.cssText = 'background:var(--sheet);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px';
+  nav.parentNode.insertBefore(box, nav);
+  let aberto = false; try { aberto = localStorage.getItem('oc-bancos') === '1'; } catch(e){}
+  box.open = aberto; box.addEventListener('toggle', () => { try { localStorage.setItem('oc-bancos', box.open ? '1' : '0'); } catch(e){} });
+  let status = '';
+  const desenha = async () => {
+    const [{ data:itens }, { data:contas }] = await Promise.all([
+      sb.from('pluggy_itens').select('item_id,banco,titular,status,atualizado_em'),
+      sb.from('pluggy_contas').select('account_id,item_id,nome,tipo,subtipo,numero,saldo,ignorar')]);
+    const its = itens || [], cs = (contas || []).filter(c => !c.ignorar);
+    const ult = its.map(i => i.atualizado_em).filter(Boolean).sort().pop();
+    const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + Number(c.saldo || 0), 0);
+    const linhas = its.map(i => {
+      const cc = cs.filter(c => c.item_id === i.item_id);
+      return '<div style="padding:6px 0;border-top:1px solid var(--rule)"><b>' + i.banco + ' ' + (i.titular || '') + '</b>' +
+        (i.status && i.status !== 'UPDATED' ? ' <small class="neg">(' + i.status + ')</small>' : '') +
+        cc.map(c => '<div style="display:flex;justify-content:space-between;gap:10px;font-size:.9rem"><span class="muted">' +
+          (c.tipo === 'CREDIT' ? 'Cartão ' : (c.subtipo === 'SAVINGS_ACCOUNT' ? 'Poupança ' : 'Conta ')) + (c.numero ? '…' + String(c.numero).slice(-4) : '') +
+          '</span><span class="num ' + (c.tipo === 'CREDIT' ? 'neg' : (Number(c.saldo) >= 0 ? 'pos' : 'neg')) + '">' + (c.tipo === 'CREDIT' ? 'usado ' : '') + brl(c.saldo) + '</span></div>').join('') + '</div>';
+    }).join('');
+    box.innerHTML = '<summary style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Bancos</b>' +
+      '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · ' + quando(ult) + '</span></summary>' +
+      (linhas || '<p class="hint">Nenhum banco conectado.</p>') +
+      '<p class="hint" style="margin-top:6px">' + status + ' <button type="button" class="btn small" id="ocSync">Atualizar agora</button></p>';
+    box.open = aberto || box.open;
+    document.getElementById('ocSync').onclick = ev => { ev.preventDefault(); sincroniza(true); };
+  };
+  const sincroniza = async force => {
+    status = 'Buscando na Pluggy…'; await desenha().catch(() => {});
+    const { data, error } = await sb.functions.invoke('pluggy-sync', { body:{ force:!!force } });
+    status = error ? 'Não foi possível buscar agora.' : data && data.pulou ? '' : data && data.erros && data.erros.length ? 'Atualizado, com avisos.' : 'Atualizado.';
+    await desenha().catch(() => {});
+  };
+  await desenha().catch(() => {});
+  sincroniza(false);
+}
 window.ocSair = async () => { await sb.auth.signOut(); location.reload(); };
 })();
