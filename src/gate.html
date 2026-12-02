@@ -1,0 +1,36 @@
+<style>
+.gate{position:fixed;inset:0;z-index:999;background:var(--paper);display:flex;align-items:center;justify-content:center;padding:24px max(16px,env(safe-area-inset-left,0px))}
+.gate .card{background:var(--sheet);border:1px solid var(--line);border-radius:14px;padding:24px;width:min(380px,100%);display:flex;flex-direction:column;gap:14px}
+.gate h1{font-size:1.5rem}.gate label{display:flex;flex-direction:column;gap:4px;font-size:.86rem;color:var(--muted);font-weight:600}
+.gate input{border:1px solid var(--line);border-radius:8px;padding:11px 12px;background:var(--paper);font-size:16px}
+.gate .go{background:var(--pen);color:var(--pen-ink);border:0;border-radius:10px;padding:12px;font-weight:700;cursor:pointer}
+.gate .go:disabled{opacity:.6}.gate .lk{background:none;border:0;color:var(--pen);padding:4px 0;cursor:pointer;text-align:left;font-size:.9rem}
+.gate .row2{display:flex;justify-content:space-between;gap:8px}
+#gMsg{font-size:.88rem;color:var(--warn);min-height:1.2em}
+</style>
+<div id="gate" class="gate" hidden>
+  <div class="card">
+    <h1>Orçamento da Casa</h1>
+    <div id="gLogin" hidden>
+      <form id="gLoginF" style="display:flex;flex-direction:column;gap:12px" autocomplete="on">
+        <h2 id="gTit">Entrar</h2>
+        <label>E-mail<input id="gEmail" name="email" type="email" autocomplete="username" inputmode="email" required></label>
+        <label>Senha<input id="gPass" name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+        <button id="gGo" class="go" type="submit">Entrar</button>
+      </form>
+      <div class="row2"><button id="gTroca" class="lk" type="button">Primeiro acesso? Criar</button><button id="gEsq" class="lk" type="button">Esqueci a senha</button></div>
+    </div>
+    <div id="gLock" hidden style="display:flex;flex-direction:column;gap:12px">
+      <p>Confirme com o Face ID para abrir.</p>
+      <button id="gLockGo" class="go" type="button">Desbloquear</button>
+      <button id="gLockSair" class="lk" type="button">Sair e entrar com a senha</button>
+    </div>
+    <div id="gFid" hidden style="display:flex;flex-direction:column;gap:12px">
+      <p>Quer usar o Face ID para abrir o app? Assim ninguém vê seus números se pegar o celular.</p>
+      <button id="gFidSim" class="go" type="button">Usar Face ID</button>
+      <button id="gFidNao" class="lk" type="button">Agora não</button>
+    </div>
+    <div id="gWait" hidden><p class="hint">Abrindo…</p></div>
+    <p id="gMsg" role="status"></p>
+  </div>
+</div>
