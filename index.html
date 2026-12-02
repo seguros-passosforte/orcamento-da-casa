@@ -488,6 +488,25 @@ async function bancos(){
     const { data, error } = await sb.functions.invoke('pluggy-sync', { body:{ force:!!force } });
     status = error ? 'Não foi possível buscar agora.' : data && data.pulou ? '' : data && data.erros && data.erros.length ? 'Atualizado, com avisos.' : 'Atualizado.';
     await desenha().catch(() => {});
+    aplicaSaldos().catch(() => {});
+  };
+  /* regra aprovada pela Ana em 02/12/2026: o saldo de partida passa a vir da Pluggy (contas ligadas; Itaú segue manual).
+     O que estava previsto sem baixa até a data aparece para ela decidir (pagar ou adiar); nada é apagado */
+  const aplicaSaldos = async () => {
+    if (!window.ocSaldosPluggy) return;
+    const [{ data:itens }, { data:contas }] = await Promise.all([
+      sb.from('pluggy_itens').select('item_id,status,atualizado_em'),
+      sb.from('pluggy_contas').select('item_id,tipo,saldo,conta_app,ignorar')]);
+    const ligadas = (contas || []).filter(c => c.tipo === 'BANK' && c.conta_app && !c.ignorar);
+    if (!ligadas.length) return;
+    const its = (itens || []).filter(i => ligadas.some(c => c.item_id === i.item_id));
+    if (its.some(i => i.status !== 'UPDATED' || !i.atualizado_em)) return;
+    const quando = its.map(i => i.atualizado_em).sort()[0];
+    const d = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(quando));
+    const vals = {}; for (const c of ligadas) vals[c.conta_app] = Math.round(((vals[c.conta_app] || 0) + Number(c.saldo || 0)) * 100) / 100;
+    window.ocPluggyContas = vals;
+    let tentativas = 0; const vai = () => { if (window.ocSaldosPluggy(vals, d, quando ? new Date(quando).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo', day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : d) === false && ++tentativas < 10) setTimeout(vai, 1500); };
+    vai();
   };
   await desenha().catch(() => {});
   sincroniza(false);
@@ -1390,7 +1409,20 @@ document.addEventListener('click', async ev => {
   if (b.dataset.sdcatok) { const l = S.lancamentos.find(x => x.id === b.dataset.sdcatok); const cat = document.querySelector('[data-sdcat="' + CSS.escape(l.id) + '"]').value;
     try { await put('lancamentos', {...l, cat, obs:String(l.obs || '').replace(/ ?· ?a classificar/i, '').replace(/ ?· ?conferir: compra não confirmada pela Ana/i, '') + ' · confirmado pela Ana no app'}); toast('Compra confirmada.'); } catch (x) { toast(errMsg(x)); } }
 });
-let saldoEdit = false;
+let saldoEdit = false, saldoFonte = null;
+/* saldos vindos da Pluggy (app novo): abre a mesma tela de saldo já preenchida e salva.
+   Se houver contas previstas sem baixa até a data, a tela pede para a Ana marcar o que já saiu (o resto vai para o dia seguinte) */
+window.ocSaldosPluggy = (vals, d, quando) => {
+  if (!ready || !S.config || saldoEdit || (S.config.saldoData && d <= S.config.saldoData)) return false;
+  saldoFonte = 'Pluggy (' + quando + ')'; saldoEdit = true; foldState.dinheiro = false; setTab('contas');
+  requestAnimationFrame(() => {
+    for (const [k, v] of Object.entries(vals)) { const i = document.querySelector('[data-sc="' + k + '"]'); if (i) { i.value = Number(v).toLocaleString('pt-BR', {minimumFractionDigits:2, maximumFractionDigits:2}); i.dispatchEvent(new Event('input')); } }
+    if ($('#scData')) $('#scData').value = d;
+    if ($('#scGo')) $('#scGo').click();
+    setTimeout(() => { const f = $('#scFalta') || $('#saldoNow'); if (f) f.scrollIntoView({ block:'center', behavior:'smooth' }); }, 300);
+  });
+  return true;
+};
 /* livre para gastar: o menor saldo previsto de hoje até o fim do mês que vem (contas e tetos já descontados) */
 function livreInfo(p){
   const t = today(), prox = E.project(S, E.addMonth(t.slice(0, 7), 1)).rows;
@@ -1405,14 +1437,14 @@ function renderSaldoNow(){
   const c = S.config || {}, sc = c.saldosContas || {};
   const ks = [...Object.keys(CONTA_NOME).filter(k => k in sc), ...Object.keys(sc).filter(k => !(k in CONTA_NOME))];
   if (saldoEdit) {
-    el.innerHTML = '<p class="hint" style="margin:0 0 6px">Digite o saldo de cada conta como está no app do banco. Negativo com sinal de menos, por exemplo -120,00.</p>' +
+    el.innerHTML = (saldoFonte ? '<p class="hint" style="margin:0 0 6px"><b>Saldos novos dos bancos (' + esc(saldoFonte) + ').</b> As contas ligadas já vieram preenchidas; o Itaú continua como você informou. Confira e confirme.</p>' : '<p class="hint" style="margin:0 0 6px">Digite o saldo de cada conta como está no app do banco. Negativo com sinal de menos, por exemplo -120,00.</p>') +
       '<div style="display:flex;flex-direction:column;gap:6px">' + ks.map(k => '<div class="kv" style="align-items:center"><label for="sc-' + k + '">' + esc(CONTA_NOME[k] || k) + '</label><input id="sc-' + k + '" data-sc="' + k + '" type="text" inputmode="decimal" class="amount-in" style="max-width:130px;text-align:right" value="' + (Number(sc[k].saldo) || 0).toLocaleString('pt-BR', {minimumFractionDigits:2, maximumFractionDigits:2}) + '"></div>').join('') +
       '<div class="kv" style="padding-top:6px;border-top:1px solid var(--line)"><span><b>Total</b></span><span class="num" id="scTot"></span></div>' +
       '<div class="kv" style="align-items:center"><label for="scData">Data dos saldos</label><input id="scData" type="date" value="' + today() + '" style="max-width:150px"></div></div>' +
       '<div class="actions"><button class="btn primary" type="button" id="scGo">Salvar saldos</button><button class="btn" type="button" id="scNo">Cancelar</button><span class="err" id="scErr" role="alert"></span></div>';
     const tot = () => { let t = 0, ok = true; $$('[data-sc]').forEach(i => { const v = parseBR(i.value); if (isNaN(v)) ok = false; else t += v; }); $('#scTot').innerHTML = ok ? '<b>' + fmt(E.r2(t)) + '</b>' : '—'; return ok ? E.r2(t) : NaN; };
     $$('[data-sc]').forEach(i => i.addEventListener('input', tot)); tot();
-    $('#scNo').onclick = () => { saldoEdit = false; renderSaldoNow(); };
+    $('#scNo').onclick = () => { saldoEdit = false; saldoFonte = null; renderSaldoNow(); };
     $('#scGo').onclick = async () => {
       const d = $('#scData').value, total = tot(); $('#scErr').textContent = '';
       if (isNaN(total)) { $('#scErr').textContent = 'Algum saldo ficou sem número.'; return; }
@@ -1440,9 +1472,9 @@ function renderSaldoNow(){
       const agora = new Date(), hm = String(agora.getHours()).padStart(2, '0') + ':' + String(agora.getMinutes()).padStart(2, '0');
       const novo = {};
       $$('[data-sc]').forEach(i => { const k = i.dataset.sc, v = E.r2(parseBR(i.value)), old = sc[k] || {}; const mudou = E.r2(Number(old.saldo) || 0) !== v;
-        novo[k] = {...old, saldo:v, data:d, fonte:mudou ? 'Ana pelo app (' + dm(d) + ', ' + hm + ')' : (old.fonte || '')}; if (mudou) delete novo[k].obs; });
+        novo[k] = {...old, saldo:v, data:d, fonte:saldoFonte && k in (window.ocPluggyContas || {}) ? saldoFonte : mudou ? 'Ana pelo app (' + dm(d) + ', ' + hm + ')' : (old.fonte || '')}; if (mudou) delete novo[k].obs; });
       const prev = saldoPrevistoEm(d), conf = prev == null ? null : { data:d, previsto:prev, real:total, dif:E.r2(total - prev), em:new Date().toISOString() };
-      try { await retry(() => db.doc('config/geral').set({...S.config, saldosContas:novo, saldoInicial:total, saldoData:d, aposSaldo:{}, ...(conf ? { conferencias:[...(S.config.conferencias || []), conf].slice(-12) } : {})})); saldoEdit = false;
+      try { await retry(() => db.doc('config/geral').set({...S.config, saldosContas:novo, saldoInicial:total, saldoData:d, aposSaldo:{}, ...(conf ? { conferencias:[...(S.config.conferencias || []), conf].slice(-12) } : {})})); saldoEdit = false; saldoFonte = null;
         toast(conf ? (Math.abs(conf.dif) <= 50 ? 'Saldos salvos. O banco bateu com o app' + (Math.abs(conf.dif) >= 0.01 ? ' (diferença de ' + fmt(Math.abs(conf.dif)) + ')' : '') + '.' : 'Saldos salvos. Diferença de ' + fmt(Math.abs(conf.dif)) + ' entre o banco e o app: veja em Pontos para conferir, na aba Mês.') : 'Saldos salvos.'); } catch (x) { $('#scErr').textContent = errMsg(x); }
     };
     return;

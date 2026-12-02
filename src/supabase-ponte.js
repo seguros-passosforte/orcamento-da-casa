@@ -195,6 +195,25 @@ async function bancos(){
     const { data, error } = await sb.functions.invoke('pluggy-sync', { body:{ force:!!force } });
     status = error ? 'Não foi possível buscar agora.' : data && data.pulou ? '' : data && data.erros && data.erros.length ? 'Atualizado, com avisos.' : 'Atualizado.';
     await desenha().catch(() => {});
+    aplicaSaldos().catch(() => {});
+  };
+  /* regra aprovada pela Ana em 02/12/2026: o saldo de partida passa a vir da Pluggy (contas ligadas; Itaú segue manual).
+     O que estava previsto sem baixa até a data aparece para ela decidir (pagar ou adiar); nada é apagado */
+  const aplicaSaldos = async () => {
+    if (!window.ocSaldosPluggy) return;
+    const [{ data:itens }, { data:contas }] = await Promise.all([
+      sb.from('pluggy_itens').select('item_id,status,atualizado_em'),
+      sb.from('pluggy_contas').select('item_id,tipo,saldo,conta_app,ignorar')]);
+    const ligadas = (contas || []).filter(c => c.tipo === 'BANK' && c.conta_app && !c.ignorar);
+    if (!ligadas.length) return;
+    const its = (itens || []).filter(i => ligadas.some(c => c.item_id === i.item_id));
+    if (its.some(i => i.status !== 'UPDATED' || !i.atualizado_em)) return;
+    const quando = its.map(i => i.atualizado_em).sort()[0];
+    const d = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(quando));
+    const vals = {}; for (const c of ligadas) vals[c.conta_app] = Math.round(((vals[c.conta_app] || 0) + Number(c.saldo || 0)) * 100) / 100;
+    window.ocPluggyContas = vals;
+    let tentativas = 0; const vai = () => { if (window.ocSaldosPluggy(vals, d, quando ? new Date(quando).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo', day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : d) === false && ++tentativas < 10) setTimeout(vai, 1500); };
+    vai();
   };
   await desenha().catch(() => {});
   sincroniza(false);
