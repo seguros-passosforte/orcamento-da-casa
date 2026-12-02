@@ -66,8 +66,10 @@ Deno.serve(async (req) => {
               // transações: 60 dias na primeira vez, depois 15 (cobre atrasos do banco)
               const { count } = await db.from('pluggy_transacoes').select('pluggy_id', { count: 'exact', head: true }).eq('account_id', c.id);
               const de = dia(new Date(Date.now() - (count ? 15 : 60) * 86400e3));
-              for (let page = 1; page < 50; page++) {
-                const tr = await P(`/transactions?accountId=${c.id}&from=${de}&pageSize=500&page=${page}`);
+              // /v2/transactions com cursor (o antigo, por página, foi desligado pela Pluggy: 410)
+              let q: string | null = `?accountId=${c.id}&dateFrom=${de}`;
+              for (let volta = 0; q && volta < 50; volta++) {
+                const tr = await P('/v2/transactions' + q);
                 const rows = (tr.results || []).map((t: any) => ({
                   pluggy_id: t.id, casa_id: casa, account_id: c.id,
                   data: /T00:00:00(\.000)?Z$/.test(t.date) ? t.date.slice(0, 10)
@@ -84,8 +86,11 @@ Deno.serve(async (req) => {
                   const { error } = await db.from('pluggy_transacoes').upsert(rows, { onConflict: 'pluggy_id' });
                   if (error) throw new Error('gravar transações: ' + error.message);
                 }
-                if (!tr.totalPages || page >= tr.totalPages) break;
+                q = tr.next || null;
+                if (q && !q.startsWith('?')) q = '?' + q;
               }
+            } catch (e) { erros.push(c.name + ' (transações): ' + (e as Error).message); }
+            try {
               // faturas do cartão
               if (c.type === 'CREDIT') {
                 const bills = (await P('/bills?accountId=' + c.id)).results || [];
