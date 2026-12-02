@@ -77,6 +77,7 @@ function ofereceFaceId(user){
 function criaDb(casa){
   const cache = new Map(), subs = new Map(), carregado = new Map();
   const col = c => { if (!cache.has(c)) cache.set(c, new Map()); return cache.get(c); };
+  window.ocCfg = () => col('config').get('geral') || {};
   const snapCol = c => ({ docs:[...col(c).entries()].map(([id, d]) => ({ id, exists:true, data:() => d })) });
   const snapDoc = (c, id) => { const d = col(c).get(id); return { id, exists:!!d, data:() => d || {} }; };
   const avisa = c => (subs.get(c) || []).forEach(s => { try { s.cb(s.id ? snapDoc(c, s.id) : snapCol(c)); } catch(e){ console.error(e); } });
@@ -147,7 +148,8 @@ async function bancos(){
   const desenha = async () => {
     const [{ data:itens }, { data:contas }] = await Promise.all([
       sb.from('pluggy_itens').select('item_id,banco,titular,status,atualizado_em'),
-      sb.from('pluggy_contas').select('account_id,item_id,nome,tipo,subtipo,numero,saldo,ignorar')]);
+      sb.from('pluggy_contas').select('account_id,item_id,nome,tipo,subtipo,numero,saldo,ignorar,conta_app')]);
+    const fat = await proximasFaturas((contas || []).filter(c => c.tipo === 'CREDIT' && !c.ignorar));
     const its = itens || [], cs = (contas || []).filter(c => !c.ignorar);
     const ult = its.map(i => i.atualizado_em).filter(Boolean).sort().pop();
     const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + Number(c.saldo || 0), 0);
@@ -157,7 +159,9 @@ async function bancos(){
         (i.status && i.status !== 'UPDATED' ? ' <small class="neg">(' + i.status + ')</small>' : '') +
         cc.map(c => '<div style="display:flex;justify-content:space-between;gap:10px;font-size:.9rem"><span class="muted">' +
           (c.tipo === 'CREDIT' ? 'Cartão ' : (c.subtipo === 'SAVINGS_ACCOUNT' ? 'Poupança ' : 'Conta ')) + (c.numero ? '…' + String(c.numero).slice(-4) : '') +
-          '</span><span class="num ' + (c.tipo === 'CREDIT' ? 'neg' : (Number(c.saldo) >= 0 ? 'pos' : 'neg')) + '">' + (c.tipo === 'CREDIT' ? 'usado ' : '') + brl(c.saldo) + '</span></div>').join('') + '</div>';
+          '</span>' + (c.tipo === 'CREDIT'
+            ? (fat[c.account_id] ? '<span class="num neg" title="' + (fat[c.account_id].fechada ? 'fatura fechada' : 'fatura aberta, até agora') + '">' + brl(fat[c.account_id].valor) + ' <small class="muted">vence ' + fat[c.account_id].vence.slice(8) + '/' + fat[c.account_id].vence.slice(5, 7) + (fat[c.account_id].fechada ? '' : ', aberta') + '</small></span>' : '<span class="hint">—</span>')
+            : '<span class="num ' + (Number(c.saldo) >= 0 ? 'pos' : 'neg') + '">' + brl(c.saldo) + '</span>') + '</div>').join('') + '</div>';
     }).join('');
     box.innerHTML = '<summary style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Bancos</b>' +
       '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · ' + quando(ult) + '</span></summary>' +
@@ -165,6 +169,26 @@ async function bancos(){
       '<p class="hint" style="margin-top:6px">' + status + ' <button type="button" class="btn small" id="ocSync">Atualizar agora</button></p>';
     box.open = aberto || box.open;
     document.getElementById('ocSync').onclick = ev => { ev.preventDefault(); sincroniza(true); };
+  };
+  /* próxima fatura de cada cartão: a fechada que ainda vai vencer; senão a aberta (compras desde o último fechamento) */
+  const proximasFaturas = async cards => {
+    const out = {}, hoje = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+    const cfgCards = (window.ocCfg && window.ocCfg().cartoes) || [];
+    for (const c of cards) {
+      const { data:fs } = await sb.from('pluggy_faturas').select('vencimento,total').eq('account_id', c.account_id).gte('vencimento', hoje).order('vencimento').limit(1);
+      if (fs && fs.length && fs[0].total != null) { out[c.account_id] = { valor:Number(fs[0].total), vence:fs[0].vencimento, fechada:true }; continue; }
+      const cc = cfgCards.find(k => 'cartao:' + k.id === c.conta_app); if (!cc || !cc.fecha) continue;
+      const ym = (y, m) => { const d = new Date(Date.UTC(y, m, 1)); return [d.getUTCFullYear(), d.getUTCMonth()]; };
+      const diaDe = (y, m, dd) => { const ult = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return new Date(Date.UTC(y, m, Math.min(dd, ult))).toISOString().slice(0, 10); };
+      const [hy, hm] = hoje.split('-').map(Number);
+      let [fy, fm] = ym(hy, hm - 1); let fecha = diaDe(fy, fm, cc.fecha); if (fecha < hoje) { [fy, fm] = ym(fy, fm + 1); fecha = diaDe(fy, fm, cc.fecha); }
+      const [py, pm] = ym(fy, fm - 1), antes = diaDe(py, pm, cc.fecha);
+      const [vy, vm] = cc.vence > cc.fecha ? [fy, fm] : ym(fy, fm + 1), vence = diaDe(vy, vm, cc.vence || 1);
+      const { data:ts } = await sb.from('pluggy_transacoes').select('valor,tipo,metadata').eq('account_id', c.account_id).gt('data', antes).lte('data', fecha);
+      const v = (ts || []).filter(t => !(t.metadata && t.metadata.cartao && t.metadata.cartao.billId)).reduce((a, t) => a + (t.tipo === 'CREDIT' ? -1 : 1) * Number(t.valor), 0);
+      out[c.account_id] = { valor:Math.round(v * 100) / 100, vence, fechada:false };
+    }
+    return out;
   };
   const sincroniza = async force => {
     status = 'Buscando na Pluggy…'; await desenha().catch(() => {});
