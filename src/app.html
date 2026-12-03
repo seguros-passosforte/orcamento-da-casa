@@ -495,7 +495,7 @@ const Engine = (() => {
 
   /* produtos das notinhas: preço por unidade, onde é mais barato, quanto dura */
   /* categorias únicas para classificar tudo (contas, periódicas, compras e tetos) */
-  const CATEGORIAS = ['Receitas','Casa','Funcionárias','Saúde','Farmácia','Mercado','Açougue','Transporte','Gastos pessoais Ana','Gastos pessoais Noemi','Gastos pessoais Daniel','Lazer','Empréstimos','Outros'];
+  const CATEGORIAS = ['Receitas','Casa','Funcionárias','Saúde','Farmácia','Mercado','Açougue','Transporte','Gastos pessoais Ana','Gastos pessoais Noemi','Gastos pessoais Daniel','Lazer','Empréstimos','Juros e tarifas de banco','Outros'];
   const CAT_ANTIGA = { 'Hortifruti':'Mercado', 'Limpeza':'Mercado', 'Higiene':'Mercado', 'Açougue e hortifruti':'Açougue', 'Combustível':'Transporte', 'Viagem':'Lazer', 'Pet':'Outros', 'Extras':'Outros',
     'Funcionária':'Funcionárias', 'Saúde Noemi':'Saúde', 'Saúde Ana':'Saúde', 'Cuidados pessoais':'Gastos pessoais Ana', 'Cuidados pessoais Ana':'Gastos pessoais Ana', 'Cuidados pessoais Noemi':'Gastos pessoais Noemi', 'Cuidados pessoais Daniel':'Gastos pessoais Daniel', 'Estoque da casa':'Farmácia', 'Dia a dia':'Outros' };
   const normCat = c => { c = String(c || '').trim(); if (!c) return 'Outros'; if (c === 'Cartão') return 'Cartão'; return CAT_ANTIGA[c] || c; };
@@ -829,8 +829,8 @@ const parseBR = v => { if (v == null) return NaN; let s = String(v).replace(/R\$
 const numIn = n => (n == null || n === '') ? '' : String(Number(n).toFixed(2)).replace('.', ',');
 const slug = s => (s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'item') + '-' + Math.random().toString(36).slice(2, 6);
 const store = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k, v){ try { localStorage.setItem(k, v); } catch(e){} } };
-const CATS = ['Mercado','Açougue','Farmácia','Transporte','Lazer','Casa','Saúde','Gastos pessoais Ana','Gastos pessoais Noemi','Gastos pessoais Daniel','Outros'];
-const CATS_CONTA = ['Casa','Funcionárias','Saúde','Farmácia','Mercado','Açougue','Transporte','Gastos pessoais Ana','Gastos pessoais Noemi','Gastos pessoais Daniel','Lazer','Empréstimos','Cartão','Outros'];
+const CATS = ['Mercado','Açougue','Farmácia','Transporte','Lazer','Casa','Saúde','Gastos pessoais Ana','Gastos pessoais Noemi','Gastos pessoais Daniel','Juros e tarifas de banco','Outros'];
+const CATS_CONTA = ['Casa','Funcionárias','Saúde','Farmácia','Mercado','Açougue','Transporte','Gastos pessoais Ana','Gastos pessoais Noemi','Gastos pessoais Daniel','Lazer','Empréstimos','Juros e tarifas de banco','Cartão','Outros'];
 const TETOS_PADRAO = [{id:'farmacia', nome:'Farmácia', cats:['Farmácia'], mensal:1500}, {id:'mercado', nome:'Mercado e hortifruti', cats:['Mercado','Hortifruti','Limpeza'], mensal:2000}, {id:'acougue', nome:'Açougue', cats:['Açougue','Açougue e hortifruti'], mensal:1000}];
 const tetos = () => Array.isArray(S.config.tetos) ? S.config.tetos : TETOS_PADRAO;
 const catComTeto = c => tetos().some(t => (t.cats || []).map(E.normCat).includes(E.normCat(c)));
