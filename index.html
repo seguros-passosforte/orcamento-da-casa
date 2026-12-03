@@ -488,7 +488,18 @@ async function bancos(){
     const { data, error } = await sb.functions.invoke('pluggy-sync', { body:{ force:!!force } });
     status = error ? 'Não foi possível buscar agora.' : data && data.pulou ? '' : data && data.erros && data.erros.length ? 'Atualizado, com avisos.' : 'Atualizado.';
     await desenha().catch(() => {});
+    await concilia().catch(e => console.error(e));
     aplicaSaldos().catch(() => {});
+  };
+  /* baixa automática, conciliação e faturas reais (a lógica fica no app: window.ocPluggyAplicar) */
+  const concilia = async () => {
+    for (let i = 0; i < 20 && !(window.ocPluggyAplicar && window.ocCfg && window.ocCfg().cartoes); i++) await new Promise(r => setTimeout(r, 1000));
+    if (!window.ocPluggyAplicar) return;
+    const [{ data:trans }, { data:contas }, { data:faturas }] = await Promise.all([
+      sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,tipo,status,metadata,vinculo,situacao').gte('data', '2026-12-01').is('situacao', null).limit(2000),
+      sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar'),
+      sb.from('pluggy_faturas').select('account_id,vencimento,total')]);
+    for (let i = 0; i < 20; i++) { const r = await window.ocPluggyAplicar({ trans:trans || [], contas:contas || [], faturas:faturas || [] }); if (r !== false) break; await new Promise(r => setTimeout(r, 1000)); }
   };
   /* regra aprovada pela Ana em 02/12/2026: o saldo de partida passa a vir da Pluggy (contas ligadas; Itaú segue manual).
      O que estava previsto sem baixa até a data aparece para ela decidir (pagar ou adiar); nada é apagado */
@@ -548,6 +559,7 @@ window.ocSair = async () => { await sb.auth.signOut(); location.reload(); };
   <section data-view="mes" class="grid2" hidden>
     <div class="col">
       <div id="alertBox"></div>
+      <div id="pgFila"></div>
       <div class="panel" id="notaPanel" style="border-color:var(--pen)">
         <div class="panel-head"><h2>Enviar notinha de compra</h2><span class="hint" id="notaMode"></span></div>
         <div class="actions" id="notaStart">
@@ -967,6 +979,16 @@ const Engine = (() => {
       }
     }
     for (const e of cashEvents(state, key)) out.push(e);
+    /* fatura real (Pluggy): quando o banco já fechou a fatura, o total dela vale. A diferença para o que o app previa entra como ajuste no vencimento */
+    const fr = (state.config && state.config.faturasReais) || {};
+    for (const [k, total] of Object.entries(fr)) {
+      const [cid, venc] = k.split('|'); if (!venc || venc.slice(0, 7) !== key || !(Number(total) >= 0)) continue;
+      const soma = out.filter(e => e.valor < 0 && e.date === venc && cartaoDe(state, e) === cid).reduce((t, e) => t - e.valor, 0);
+      const delta = r2(Number(total) - soma); if (Math.abs(delta) < 0.01) continue;
+      const c = cartoes(state).find(x => x.id === cid) || { nome:cid };
+      out.push({ key:'fr:' + cid + ':' + venc, src:'fr', date:venc, nome:'Ajuste para a fatura real do ' + c.nome.replace(/^Cartão /, 'cartão '), grupo:'Cartão', conta:c.nome, cartao:cid,
+        valor:-delta, tipo:'despesa', obs:'Fatura fechada no banco: ' + Number(total).toLocaleString('pt-BR', { style:'currency', currency:'BRL' }) + '; o app previa ' + soma.toLocaleString('pt-BR', { style:'currency', currency:'BRL' }) });
+    }
     /* no mesmo dia, entradas primeiro (dinheiro cai antes de pagar) */
     return out.sort((a, b) => a.date.localeCompare(b.date) || (b.valor > 0) - (a.valor > 0) || a.valor - b.valor);
   }
@@ -2995,6 +3017,132 @@ function renderMapa(){
     '<p class="hint">Transferências entre as contas da família e pagamentos de fatura não contam: o gasto real é a compra, que já aparece na fatura importada.</p>' +
     (pend.length ? '<h3>A classificar</h3><div class="ledger">' + pend.slice(0, 30).map(m => '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto"><span class="d">' + dm(m.data) + '</span><span class="t"><b>' + esc(m.desc) + '</b><small>' + esc((ORIGENS.find(x => x.id === m.origem) || {}).nome || '') + '</small></span><span class="a ' + (m.valor > 0 ? 'pos' : 'neg') + '">' + sfmt(m.valor) + '</span></div>').join('') + '</div>' : '');
 }
+
+/* ---------- Pluggy: baixa automática, conciliação e faturas reais (regras aprovadas pela Ana em 02/12/2026) ----------
+   1. Conta prevista (fixa, avulsa, pendência, periódica) paga por conta corrente: baixa com a data real (valor igual ou até 30% maior; -10 a +15 dias).
+   2. Gasto lançado no app: o banco diz de onde saiu (Pix/débito de qual conta ou qual cartão, com parcelas). Mesmo valor, até 3 dias.
+   3. Do banco sem nada no app: vai para "Do banco, a classificar" (a Ana escolhe a categoria ou ignora). Nada é apagado.
+   4. Pagamento de fatura na conta corrente: marca a fatura paga no dia real. Fatura fechada no banco: o total real substitui a previsão.
+   Só a partir de 01/12/2026; transferências entre contas da família, caixinhas e resgates não entram. */
+const PG_DESDE = '2026-12-01';
+let pgFila = [];
+const pgSb = () => window.ocSupabase;
+const pgMarca = async (id, vinculo, situacao) => { try { await pgSb().from('pluggy_transacoes').update({ vinculo, situacao }).eq('pluggy_id', id); } catch (e) {} };
+const pgIgnorar = t => /grunheidt|ana paula|noemi rute|noemi r\b|transfer[eê]ncia entre contas|mesma titularidade|reserva|cofrinho|caixinha|aplica[çc][ãa]o|resgate|rendimento|investimento|cdb|tesouro/i.test(t.descricao || '');
+const pgFatura = t => /fatura|pag(amento|to)?\.? ?(de )?cart[ãa]o|pgto cart|pag fat/i.test(t.descricao || '');
+window.ocPluggyAplicar = async ({ trans, contas, faturas }) => {
+  if (!ready || !S.config) return false;
+  const contaDe = Object.fromEntries((contas || []).map(c => [c.account_id, c]));
+  const hoje = today(), feitos = [];
+  /* faturas reais: total das faturas fechadas, no vencimento que o app usa para aquele cartão */
+  const fr = {};
+  for (const f of faturas || []) {
+    const c = contaDe[f.account_id]; if (!c || !c.conta_app || !String(c.conta_app).startsWith('cartao:') || f.total == null || !f.vencimento) continue;
+    if (f.vencimento < E.addDays(hoje, -40)) continue;
+    const cid = c.conta_app.slice(7), cc = E.cartoes(S).find(x => x.id === cid); if (!cc) continue;
+    const m = f.vencimento.slice(0, 7), venc = m + '-' + String(Math.min(Number(cc.vence) || 7, E.daysIn(m))).padStart(2, '0');
+    fr[cid + '|' + venc] = E.r2(Number(f.total));
+  }
+  if (JSON.stringify(fr) !== JSON.stringify(S.config.faturasReais || {})) { try { await retry(() => db.doc('config/geral').set({...S.config, faturasReais:fr})); } catch (e) {} }
+  const usados = new Set(), pagosNovos = {};
+  const marcaPago = (m, k, d) => { (pagosNovos[m] = pagosNovos[m] || {...(S.pagos[m] || {})})[k] = d; };
+  const pagoJa = k => isPaid(k) || Object.values(pagosNovos).some(x => x[k]);
+  const fila = [];
+  for (const t of (trans || []).filter(t => t.data >= PG_DESDE && !t.situacao && t.status !== 'PENDING').sort((a, b) => a.data.localeCompare(b.data))) {
+    const c = contaDe[t.account_id]; if (!c || c.ignorar || !c.conta_app) continue;
+    const cartao = String(c.conta_app).startsWith('cartao:') ? c.conta_app.slice(7) : null;
+    const v = E.r2(Math.abs(Number(t.valor))), saida = t.tipo === 'DEBIT';
+    if (!v) continue;
+    if (pgIgnorar(t)) { await pgMarca(t.pluggy_id, null, 'ignorada'); continue; }
+    if (cartao) {
+      if (!saida) { await pgMarca(t.pluggy_id, null, 'ignorada'); continue; } /* pagamento recebido / estorno no cartão */
+      const cm = (t.metadata && t.metadata.cartao) || {};
+      if (Number(cm.installmentNumber) > 1) { await pgMarca(t.pluggy_id, null, 'parcela'); continue; } /* parcela de compra já registrada */
+    } else if (saida && pgFatura(t)) {
+      /* pagamento de fatura: cartão do mesmo banco (ou citado na descrição), vencimento mais perto (±10 dias) */
+      const banco = /nubank|nu pag/i.test(t.descricao) ? 'nubank' : /mercado ?pago/i.test(t.descricao) ? 'mercadopago' : /ita[uú]/i.test(t.descricao) ? 'itau' : /inter\b/i.test(t.descricao) ? 'inter' : c.conta_app.split('-')[0];
+      const cands = E.cartoes(S).filter(x => x.id.startsWith(banco) && (banco !== 'santander' || x.id === 'santander-' + c.conta_app.split('-')[1]));
+      let best = null;
+      for (const cc of cands) for (const m of [E.addMonth(t.data.slice(0, 7), -1), t.data.slice(0, 7), E.addMonth(t.data.slice(0, 7), 1)]) {
+        const venc = m + '-' + String(Math.min(Number(cc.vence) || 7, E.daysIn(m))).padStart(2, '0'), dist = Math.abs(E.diffDays(venc, t.data));
+        if (dist <= 10 && (!best || dist < best.dist)) best = { cc, venc, dist }; }
+      if (best) { const k = 'f:' + best.cc.id + ':' + best.venc; if (!pagoJa(k)) { marcaPago(best.venc.slice(0, 7), k, t.data); feitos.push('Fatura ' + best.cc.nome.replace(/^Cartão /, '') + ' paga em ' + dm(t.data)); } await pgMarca(t.pluggy_id, k, 'fatura'); continue; }
+    }
+    /* 1. baixa de conta prevista (só conta corrente) */
+    if (!cartao) {
+      const cands = [];
+      for (const m of [E.addMonth(t.data.slice(0, 7), -1), t.data.slice(0, 7), E.addMonth(t.data.slice(0, 7), 1)]) for (const e of E.eventsOfMonth(S, m)) {
+        if (!['r', 'p', 'q'].includes(e.src) || e.foraCaixa || !e.valor || pagoJa(e.key) || usados.has(e.key) || E.cartaoDe(S, e)) continue;
+        if ((e.valor < 0) !== saida) continue;
+        const ev = Math.abs(e.valor), dd = E.diffDays(e.date, t.data);
+        if (v < ev - 0.01 || v > ev * 1.3 + 0.01 || dd < -10 || dd > 15) continue;
+        cands.push({ e, exato: Math.abs(v - ev) < 0.02, dist: Math.abs(dd) });
+      }
+      cands.sort((a, b) => (b.exato - a.exato) || a.dist - b.dist);
+      if (cands.length && (cands.length === 1 || cands[0].exato !== cands[1].exato || cands[0].dist < cands[1].dist)) {
+        const { e } = cands[0], m = e.date.slice(0, 7); usados.add(e.key); marcaPago(m, e.key, t.data);
+        if (Math.abs(v - Math.abs(e.valor)) >= 0.02) {
+          const nota = 'Pago em ' + dm(t.data) + ' por ' + fmt(v) + ' (previsto ' + fmt(Math.abs(e.valor)) + ')';
+          if (e.src === 'r') { const d = S.recorrentes.find(x => x.id === e.id); if (d) await put('recorrentes', {...d, ajustes:{...(d.ajustes || {}), [m]:v}}); }
+          else if (e.src === 'p') { const d = S.pontuais.find(x => x.id === e.id); if (d) await put('pontuais', {...d, valor:v, planejado:v, obs:(d.obs ? d.obs + '. ' : '') + nota}); }
+        }
+        feitos.push((saida ? 'Pago: ' : 'Recebido: ') + e.nome + ' (' + fmt(v) + ', ' + dm(t.data) + ')');
+        await pgMarca(t.pluggy_id, e.key, 'baixa'); continue;
+      }
+      if (cands.length > 1) { fila.push({ t, c, cartao, duvida: cands.slice(0, 3).map(x => x.e) }); continue; }
+    }
+    /* 2. gasto lançado no app (sem vínculo): o banco diz de onde saiu */
+    if (saida) {
+      const cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1;
+      const ls = S.lancamentos.filter(l => !l.pluggy && l.meio !== 'caju' && l.meio !== 'fora' && !usados.has('l:' + l.id) && l.data && Math.abs(E.diffDays(l.data, t.data)) <= 3 &&
+        (Math.abs(Number(l.valor) - v) < 0.02 || (np > 1 && Math.abs(Number(l.valor) - v * np) <= 0.05 * np)));
+      if (ls.length === 1) {
+        const l = ls[0]; usados.add('l:' + l.id);
+        const meio = cartao ? 'cartao:' + cartao : 'conta';
+        await put('lancamentos', {...l, meio, ...(cartao && np > 1 ? { parcelas:np } : {}), ...(!cartao ? { conta:c.conta_app } : {}), pluggy:t.pluggy_id });
+        await pgMarca(t.pluggy_id, 'l:' + l.id, 'conciliada'); continue;
+      }
+      if (ls.length > 1) { fila.push({ t, c, cartao, duplos: ls }); continue; }
+    }
+    fila.push({ t, c, cartao });
+  }
+  for (const [m, itens] of Object.entries(pagosNovos)) { try { await retry(() => db.collection('pagos').doc(m).set({ itens })); } catch (e) {} }
+  pgFila = fila; renderPgFila();
+  if (feitos.length) toast(feitos.length === 1 ? feitos[0] : plural(feitos.length, 'baixa automática', 'baixas automáticas') + ' pelo banco: ' + feitos.slice(0, 3).join(' · ') + (feitos.length > 3 ? '…' : ''));
+};
+function renderPgFila(){
+  const el = $('#pgFila'); if (!el) return;
+  if (!pgFila.length) { el.innerHTML = ''; return; }
+  const nomeConta = c => (c.cartao ? 'Cartão ' : '') + (CONTA_NOME[c.c.conta_app] || CONTA_NOME[c.cartao] || (E.cartoes(S).find(x => x.id === c.cartao) || {}).nome || c.c.conta_app);
+  const cats = E.CATEGORIAS.filter(x => x !== 'Receitas' && x !== 'Empréstimos');
+  el.innerHTML = '<details class="panel" id="pgFilaBox"' + (store.get('oc-pgfila') === '0' ? '' : ' open') + '><summary class="panel-head" style="cursor:pointer"><h2>Do banco, a classificar <span class="pill warn">' + pgFila.length + '</span></h2></summary>' +
+    '<p class="hint">Movimentos que chegaram do banco e não batem com nada no app. Escolha a categoria para lançar, ou ignore se não for gasto da casa.</p><div class="ledger">' +
+    pgFila.map((f, i) => { const t = f.t, saida = t.tipo === 'DEBIT', cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1;
+      return '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto;align-items:start"><span class="d">' + dm(t.data) + '</span><span class="t"><b>' + esc(t.descricao || '') + '</b><small>' + esc(nomeConta(f)) + (np > 1 ? ' · ' + np + 'x de ' + fmt(Math.abs(Number(t.valor))) + ' (total ' + fmt(Math.abs(Number(t.valor)) * np) + '), uma por mês' : '') +
+        (f.duvida ? ' · pode ser: ' + f.duvida.map(e => esc(e.nome)).join(' ou ') : '') + (f.duplos ? ' · ' + f.duplos.length + ' lançamentos iguais no app' : '') + '</small>' +
+        '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option>' + esc(x) + '</option>').join('') + '</select><button class="btn small" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
+        '<button class="btn small" type="button" data-pgign="' + i + '">Ignorar</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div></details>';
+  $('#pgFilaBox').addEventListener('toggle', ev => store.set('oc-pgfila', ev.target.open ? '1' : '0'));
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-pglanca],[data-pgign],[data-pgent]'); if (!b) return;
+  const i = Number(b.dataset.pglanca ?? b.dataset.pgign ?? b.dataset.pgent), f = pgFila[i]; if (!f) return;
+  const t = f.t, id8 = String(t.pluggy_id).slice(0, 8), cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1;
+  try {
+    if (b.dataset.pgign != null) { await pgMarca(t.pluggy_id, null, 'ignorada'); }
+    else if (b.dataset.pgent != null) {
+      const id = 'pg-' + id8; await put('pontuais', { id, tipo:'receita', nome:t.descricao || 'Entrada', valor:E.r2(Math.abs(Number(t.valor))), data:t.data, competencia:t.data.slice(0, 7), grupo:'Receitas', conta:f.c.conta_app, obs:'Entrou pelo banco (Pluggy)' });
+      const m = t.data.slice(0, 7); await retry(() => db.collection('pagos').doc(m).set({ itens:{...(S.pagos[m] || {}), ['p:' + id]:t.data} }));
+      await pgMarca(t.pluggy_id, 'p:' + id, 'importada');
+    } else {
+      const cat = (document.querySelector('[data-pgcat="' + i + '"]') || {}).value; if (!cat) { toast('Escolha a categoria.'); return; }
+      const id = 'pg-' + id8, v = E.r2(Math.abs(Number(t.valor)) * (f.cartao && np > 1 ? np : 1));
+      await put('lancamentos', { id, data:t.data, desc:t.descricao || '', valor:v, cat, meio:f.cartao ? 'cartao:' + f.cartao : 'conta', ...(f.cartao && np > 1 ? { parcelas:np } : {}), ...(!f.cartao ? { conta:f.c.conta_app } : {}), origem:'pluggy', pluggy:t.pluggy_id, obs:'Do banco (Pluggy)' + (np > 1 ? ' · parcelado em ' + np + 'x' : '') });
+      await pgMarca(t.pluggy_id, 'l:' + id, 'importada');
+    }
+    pgFila.splice(i, 1); renderPgFila();
+  } catch (x) { toast(errMsg(x)); }
+});
 
 /* ---------- conexão com os dados ---------- */
 const saved = store.get('oc-tab'); if (saved && document.querySelector('nav.tabs [data-tab="' + saved + '"]')) { tab = saved; $$('nav.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === saved))); }
