@@ -2758,7 +2758,7 @@ const pgSb = () => window.ocSupabase;
 const pgMarca = async (id, vinculo, situacao) => { try { await pgSb().from('pluggy_transacoes').update({ vinculo, situacao }).eq('pluggy_id', id); } catch (e) {} };
 const pgIgnorar = t => /grunheidt|ana paula|noemi rute|noemi r\b|transfer[eê]ncia entre contas|mesma titularidade|reserva|cofrinho|caixinha|aplica[çc][ãa]o|resgate|rendimento|investimento|cdb|tesouro/i.test(t.descricao || '');
 const pgFatura = t => /fatura|pag(amento|to)?\.? ?(de )?cart[ãa]o|pgto cart|pag fat/i.test(t.descricao || '');
-window.ocPluggyAplicar = async ({ trans, contas, faturas }) => {
+window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   if (!ready || !S.config) return false;
   const contaDe = Object.fromEntries((contas || []).map(c => [c.account_id, c]));
   const hoje = today(), feitos = [];
@@ -2775,7 +2775,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas }) => {
   const usados = new Set(), pagosNovos = {};
   const marcaPago = (m, k, d) => { (pagosNovos[m] = pagosNovos[m] || {...(S.pagos[m] || {})})[k] = d; };
   const pagoJa = k => isPaid(k) || Object.values(pagosNovos).some(x => x[k]);
-  const fila = [];
+  const fila = [], vinc = new Set((vinculados || []).flatMap(x => String(x || '').split('+')));
   for (const t of (trans || []).filter(t => t.data >= PG_DESDE && !t.situacao && t.status !== 'PENDING').sort((a, b) => a.data.localeCompare(b.data))) {
     const c = contaDe[t.account_id]; if (!c || c.ignorar || !c.conta_app) continue;
     const cartao = String(c.conta_app).startsWith('cartao:') ? c.conta_app.slice(7) : null;
@@ -2795,6 +2795,25 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas }) => {
         const venc = m + '-' + String(Math.min(Number(cc.vence) || 7, E.daysIn(m))).padStart(2, '0'), dist = Math.abs(E.diffDays(venc, t.data));
         if (dist <= 10 && (!best || dist < best.dist)) best = { cc, venc, dist }; }
       if (best) { const k = 'f:' + best.cc.id + ':' + best.venc; if (!pagoJa(k)) { marcaPago(best.venc.slice(0, 7), k, t.data); feitos.push('Fatura ' + best.cc.nome.replace(/^Cartão /, '') + ' paga em ' + dm(t.data)); } await pgMarca(t.pluggy_id, k, 'fatura'); continue; }
+    }
+    /* 0. já baixada à mão pela Ana (mesmo valor, até 3 dias de diferença): só liga, não mexe em nada.
+          Também reconhece um Pix que pagou duas ou três contas baixadas no mesmo dia (ex.: adiantamento + salário). */
+    if (!cartao) {
+      const pagoEm = k => { for (const m of Object.values(pagosNovos).concat(Object.values(S.pagos || {}))) if (m && m[k]) return typeof m[k] === 'string' ? m[k] : null; return null; };
+      const ja = [];
+      for (const m of [E.addMonth(t.data.slice(0, 7), -1), t.data.slice(0, 7)]) for (const e of E.eventsOfMonth(S, m)) {
+        if (!['r', 'p', 'q'].includes(e.src) || e.foraCaixa || !e.valor || usados.has(e.key) || vinc.has(e.key) || E.cartaoDe(S, e) || (e.valor < 0) !== saida) continue;
+        const pd = pagoEm(e.key); if (!pd || Math.abs(E.diffDays(pd, t.data)) > 3) continue;
+        ja.push({ e, pd, v:E.r2(Math.abs(e.valor)) });
+      }
+      let achou = ja.filter(x => Math.abs(x.v - v) < 0.02);
+      if (achou.length !== 1) {
+        achou = null; const dia = ja.filter(x => x.pd === t.data);
+        for (let i = 0; i < dia.length && !achou; i++) for (let j = i + 1; j < dia.length && !achou; j++) {
+          if (Math.abs(dia[i].v + dia[j].v - v) < 0.02) achou = [dia[i], dia[j]];
+          for (let k = j + 1; k < dia.length && !achou; k++) if (Math.abs(dia[i].v + dia[j].v + dia[k].v - v) < 0.02) achou = [dia[i], dia[j], dia[k]]; }
+      }
+      if (achou && achou.length) { achou.forEach(x => usados.add(x.e.key)); await pgMarca(t.pluggy_id, achou.map(x => x.e.key).join('+'), 'baixa'); continue; }
     }
     /* 1. baixa de conta prevista (só conta corrente) */
     if (!cartao) {
