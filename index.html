@@ -461,7 +461,7 @@ async function bancos(){
       (linhas || '<p class="hint">Nenhum banco conectado.</p>') +
       '<p class="hint" style="margin-top:6px">' + status + ' <button type="button" class="btn small" id="ocSync">Atualizar agora</button></p>';
     box.open = aberto || box.open;
-    document.getElementById('ocSync').onclick = ev => { ev.preventDefault(); sincroniza(true); };
+    document.getElementById('ocSync').onclick = ev => { ev.preventDefault(); sincroniza(true, true); };
   };
   /* próxima fatura de cada cartão: a fechada que ainda vai vencer; senão a aberta (compras desde o último fechamento) */
   const proximasFaturas = async cards => {
@@ -483,9 +483,10 @@ async function bancos(){
     }
     return out;
   };
-  const sincroniza = async force => {
-    status = 'Buscando na Pluggy…'; await desenha().catch(() => {});
-    const { data, error } = await sb.functions.invoke('pluggy-sync', { body:{ force:!!force } });
+  const sincroniza = async (force, bancos) => {
+    status = bancos ? 'Pedindo aos bancos os dados de agora (pode levar até 2 minutos)…' : 'Buscando na Pluggy…'; await desenha().catch(() => {});
+    const { data, error } = await sb.functions.invoke('pluggy-sync', { body:{ force:!!force, atualizarBancos:!!bancos } });
+    if (data && data.pedidos) console.log('pluggy pedidos', data.pedidos);
     status = error ? 'Não foi possível buscar agora.' : data && data.pulou ? '' : data && data.erros && data.erros.length ? 'Atualizado, com avisos.' : 'Atualizado.';
     await desenha().catch(() => {});
     await concilia().catch(e => console.error(e));

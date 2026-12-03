@@ -50,7 +50,25 @@ Deno.serve(async (req) => {
       const { apiKey } = await a.json();
       const P = async (path: string) => { const r = await fetch(PLUGGY + path, { headers: { 'X-API-KEY': apiKey } }); if (!r.ok) throw new Error(path.split('?')[0] + ' ' + r.status); return r.json(); };
 
-      const { data: itens } = await db.from('pluggy_itens').select('item_id').eq('casa_id', casa);
+      const { data: itens } = await db.from('pluggy_itens').select('item_id,atualizado_em').eq('casa_id', casa);
+      // 4b. "Atualizar agora" tocado pela Ana: pede aos bancos uma busca na hora (no máximo 1 vez por hora por banco)
+      //     e espera até 100 s a Pluggy terminar. Nunca roda sozinho (a Pluggy proíbe atualização em lote agendada).
+      const pedidos: Record<string, string> = {};
+      if (body.atualizarBancos) {
+        for (const { item_id, atualizado_em } of itens || []) {
+          if (atualizado_em && Date.now() - new Date(atualizado_em).getTime() < 3600e3) { pedidos[item_id] = 'recente'; continue; }
+          const r = await fetch(PLUGGY + '/items/' + item_id, { method: 'PATCH', headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' }, body: '{}' });
+          pedidos[item_id] = r.ok ? 'pedido' : 'recusado ' + r.status + ' ' + (await r.text()).slice(0, 160);
+        }
+        const fim = Date.now() + 100e3;
+        while (Date.now() < fim && Object.values(pedidos).includes('pedido')) {
+          await new Promise(r => setTimeout(r, 5000));
+          for (const id of Object.keys(pedidos).filter(k => pedidos[k] === 'pedido')) {
+            const it = await P('/items/' + id).catch(() => null);
+            if (it && !['UPDATING', 'CREATING', 'WAITING_USER_INPUT'].includes(it.status)) pedidos[id] = 'ok ' + it.status + (it.executionStatus ? ' ' + it.executionStatus : '');
+          }
+        }
+      }
       for (const { item_id } of itens || []) {
         try {
           const it = await P('/items/' + item_id);
@@ -105,8 +123,8 @@ Deno.serve(async (req) => {
         } catch (e) { erros.push('item ' + item_id.slice(0, 8) + ': ' + (e as Error).message); }
       }
       await db.from('pluggy_sync_log').update({ terminado_em: new Date().toISOString(), status: erros.length ? 'parcial' : 'ok',
-        criadas, atualizadas, erro: erros.join(' | ') || null }).eq('id', log.id);
-      return json({ ok: true, criadas, atualizadas, erros });
+        criadas, atualizadas, erro: [...erros, ...(Object.keys(pedidos).length ? ['pedidos: ' + JSON.stringify(pedidos)] : [])].join(' | ') || null }).eq('id', log.id);
+      return json({ ok: true, criadas, atualizadas, erros, pedidos });
     } catch (e) {
       await db.from('pluggy_sync_log').update({ terminado_em: new Date().toISOString(), status: 'erro', erro: (e as Error).message }).eq('id', log.id);
       return json({ erro: (e as Error).message }, 500);
