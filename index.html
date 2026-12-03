@@ -660,12 +660,18 @@ window.ocSair = async () => { await sb.auth.signOut(); location.reload(); };
   </section>
   <section data-view="casa" class="grid2" hidden>
     <div class="panel" data-fold="estoque">
-      <div class="panel-head"><h2>Remédios, fraldas e carnes</h2><button class="btn small" type="button" id="addEst">+ Novo item</button></div>
+      <div class="panel-head"><h2>Remédios</h2><button class="btn small" type="button" id="addEst">+ Novo remédio</button></div>
       <p class="hint">Informe a dose por dia e quanto tem hoje. O app calcula quando acaba, avisa a data de comprar e coloca a compra no calendário de caixa.</p>
       <div id="estList" class="ledger"></div>
       <div id="estSummary"></div>
     </div>
     <div class="col">
+      <div class="panel" data-fold="estoque2">
+        <div class="panel-head"><h2>Outros itens da casa</h2><button class="btn small" type="button" id="addEst2">+ Novo item</button></div>
+        <p class="hint">Fraldas, absorventes, carnes e o que mais a casa acompanha. Conte quanto tem; o app mede o consumo e avisa quando comprar.</p>
+        <div id="estList2" class="ledger"></div>
+        <div id="estSummary2"></div>
+      </div>
       <div class="panel" data-fold="fp">
         <div class="panel-head"><h2>Farmácia Popular</h2></div>
         <p class="hint">Desde 2025, 41 itens saem de graça nas farmácias credenciadas, entre eles a metformina 500 mg de ação prolongada (o princípio ativo do Glifage XR) e a fralda geriátrica para quem tem 60 anos ou mais. Leve receita ou prescrição, documento com foto e CPF. Marque o item como "retiro de graça" para o app zerar o custo dele.</p>
@@ -2127,15 +2133,19 @@ function stockPill(si, it){
   if (E.diffDays(t, si.comprarAte) <= 7) return ['warn', 'Comprar até ' + dm(si.comprarAte)];
   return ['pos', 'OK até ' + dm(si.comprarAte)];
 }
+function resumoEst(remedio){ const t = today(), eRem = i => !(i.matchCategoria === 'Açougue' || E.normCat(i.cat) === 'Açougue' || i.grupoConsumo === 'fraldas-noemi');
+  const it = S.estoque.filter(i => i.ativo !== false && eRem(i) === remedio); const n = it.filter(i => { const si = E.stockInfo(i, S.estoqueCompras, t); return si.comprarAte && E.diffDays(t, si.comprarAte) <= 7; }).length;
+  return plural(it.length, 'item', 'itens') + (n ? ' · ' + plural(n, 'para comprar', 'para comprar') + ' nos próximos 7 dias' : ' · nada para comprar esta semana'); }
 const estAberto = new Set();
 function renderRem(){
   const t = today();
   const items = S.estoque.filter(i => i.ativo !== false).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-  let total = 0, eco = 0, sem = 0;
-  $('#estList').innerHTML = items.length ? items.map(it => {
+  const tipoEst = i => i.matchCategoria === 'Açougue' || E.normCat(i.cat) === 'Açougue' ? 'Carnes' : i.grupoConsumo === 'fraldas-noemi' ? 'Fraldas' : 'Remédios';
+  const cont = { rem:{ eco:0, sem:0 }, out:{ eco:0, sem:0 } };
+  const linha = it => { const k = tipoEst(it) === 'Remédios' ? cont.rem : cont.out;
     const si = E.stockInfo(it, S.estoqueCompras, t), [cls, label] = stockPill(si, it);
-    if (si.custoMesReal != null) total += si.custoMesReal; else sem++;
-    if (!si.gratuito) eco += si.economiaMes;
+    if (si.custoMesReal == null) k.sem++;
+    if (!si.gratuito) k.eco += si.economiaMes;
     const u = esc(it.unidade || 'unidade');
     const lines = [];
     if (si.unitsNow != null) lines.push('Tem cerca de <b class="num">' + qtyTxt(si.unitsNow, it.unidade || 'unidade') + '</b> · dura ' + plural(si.diasRestantes, 'dia', 'dias') + ' · acaba em ' + dm(si.acabaEm));
@@ -2154,19 +2164,22 @@ function renderRem(){
     return '<details class="est" data-est="' + esc(it.id) + '"' + (estAberto.has(it.id) ? ' open' : '') + '><summary><b>' + esc(it.nome) + '</b><span class="pill ' + cls + '">' + label + '</span></summary>' +
       '<div style="padding:0 0 12px 22px"><small style="display:block;line-height:1.6;color:var(--muted)">' + lines.join('<br>') + '</small>' +
       '<span class="actions" style="margin-top:8px"><button class="btn small primary" type="button" data-buy="' + esc(it.id) + '">Registrar compra</button><button class="btn small" type="button" data-count="' + esc(it.id) + '">Contar estoque</button><button class="btn small" type="button" data-editest="' + esc(it.id) + '">Editar</button></span></div></details>';
-  }).join('') : '<div class="empty">Nenhum item. Toque em "+ Novo item".</div>';
-  $$('#estList details[data-est]').forEach(d => d.addEventListener('toggle', () => { d.open ? estAberto.add(d.dataset.est) : estAberto.delete(d.dataset.est); }));
+  };
+  const rem = items.filter(i => tipoEst(i) === 'Remédios'), out = items.filter(i => tipoEst(i) !== 'Remédios');
+  $('#estList').innerHTML = rem.length ? rem.map(linha).join('') : '<div class="empty">Nenhum remédio. Toque em "+ Novo remédio".</div>';
+  $('#estList2').innerHTML = out.length ? out.map(linha).join('') : '<div class="empty">Nenhum item. Toque em "+ Novo item".</div>';
+  $$('#estList details[data-est], #estList2 details[data-est]').forEach(d => d.addEventListener('toggle', () => { d.open ? estAberto.add(d.dataset.est) : estAberto.delete(d.dataset.est); }));
   /* custo por mês separado: remédios, fraldas (medido pelas compras) e carnes */
-  const tipoEst = i => i.matchCategoria === 'Açougue' || E.normCat(i.cat) === 'Açougue' ? 'Carnes' : i.grupoConsumo === 'fraldas-noemi' ? 'Fraldas' : 'Remédios';
   const tot = { 'Remédios':0, 'Fraldas':0, 'Carnes':0 };
   for (const i of items) { if (i.ativo === false) continue; const si = E.stockInfo(i, S.estoqueCompras, t); if (si.custoMesReal != null) tot[tipoEst(i)] += si.custoMesReal; }
   const fMed = null; /* medida antiga pelas compras saiu em 26/11/2026: agora cada fralda/absorvente usa a quantidade informada ou a medida pelas contagens */
-  $('#estSummary').innerHTML = '<h3 style="margin:12px 0 4px">Custo por mês</h3>' +
-    ['Remédios', 'Fraldas', 'Carnes'].map(k => '<div class="kv"><span>' + k + (k === 'Fraldas' && fMed ? ' <small class="muted">(medido: ' + String(Math.round(fMed.porDia * 10) / 10).replace('.', ',') + ' por dia, ' + fmt(fMed.precoUn) + ' cada)</small>' : '') + '</span><span class="num neg">' + fmt(tot[k]) + '</span></div>').join('') +
-    '<p class="hint">Fraldas e absorventes sem quantidade por dia entram na conta depois de duas contagens com pelo menos 5 dias entre elas: o app vê quanto saiu do estoque, somando as compras do meio.</p>' +
-    (sem ? '<p class="hint">' + sem + (sem === 1 ? ' item ainda sem' : ' itens ainda sem') + ' dose ou preço, então ' + (sem === 1 ? 'fica' : 'ficam') + ' fora da conta.</p>' : '') +
-    (eco > 0.5 ? '<div class="kv"><span>Economia comprando sempre pelo menor preço já pago</span><span class="num pos">' + fmt(eco) + '/mês</span></div>' : '') +
+  const kv = k => '<div class="kv"><span>' + k + '</span><span class="num neg">' + fmt(tot[k]) + '</span></div>';
+  const rodape = c => (c.sem ? '<p class="hint">' + c.sem + (c.sem === 1 ? ' item ainda sem' : ' itens ainda sem') + ' dose ou preço, então ' + (c.sem === 1 ? 'fica' : 'ficam') + ' fora da conta.</p>' : '') +
+    (c.eco > 0.5 ? '<div class="kv"><span>Economia comprando sempre pelo menor preço já pago</span><span class="num pos">' + fmt(c.eco) + '/mês</span></div>' : '') +
     '<p class="hint">As compras previstas entram no calendário de caixa na data "comprar até", com valor para 30 dias.</p>';
+  $('#estSummary').innerHTML = '<h3 style="margin:12px 0 4px">Custo por mês</h3>' + kv('Remédios') + rodape(cont.rem);
+  $('#estSummary2').innerHTML = '<h3 style="margin:12px 0 4px">Custo por mês</h3>' + kv('Fraldas') + kv('Carnes') +
+    '<p class="hint">Fraldas e absorventes sem quantidade por dia entram na conta depois de duas contagens com pelo menos 5 dias entre elas: o app vê quanto saiu do estoque, somando as compras do meio.</p>' + rodape(cont.out);
   const fp = items.filter(i => i.fpElegivel && !i.farmaciaPopular);
   $('#fpList').innerHTML = fp.length ? '<div class="ledger">' + fp.map(i => { const si = E.stockInfo(i, S.estoqueCompras, t);
     return '<div class="row" style="grid-template-columns:minmax(0,1fr) auto"><span class="t"><b>' + esc(i.nome) + '</b><small>' + (si.custoMes != null ? 'Hoje custa cerca de ' + fmt(si.custoMes) + ' por mês' : 'Pode sair de graça') + '</small></span><button class="btn small" type="button" data-fp="' + esc(i.id) + '">Retiro de graça</button></div>'; }).join('') + '</div>' : '';
@@ -2317,7 +2330,8 @@ const FOLD_SUM = {
   saldo: () => { const c = S.config || {}; return c.saldoData ? 'Total ' + fmt(c.saldoInicial) + ' em ' + dm(c.saldoData) + ' · ' + plural(Object.keys(c.saldosContas || {}).length, 'conta', 'contas') : 'Sem saldo informado'; },
   reservas: () => { const rs = S.reservas || []; const tot = rs.reduce((s, r) => s + (Number(r.saldo) || 0), 0); const dv = (S.dividas || []).reduce((s, d) => s + (Number(d.saldo) > 0 ? Number(d.saldo) : 0), 0); return 'Guardado ' + fmt(tot) + ' · patrimônio líquido ' + fmt(tot + (Number(S.config.saldoInicial) || 0) - dv); },
   tetocfg: () => tetos().map(t => t.nome.split(' ')[0] + ' ' + fmt(t.mensal).replace(',00', '')).join(' · ') + ' · outros ' + fmt(Number(S.config.tetoSemanal) || 0).replace(',00', '') + '/semana',
-  estoque: () => { const t = today(), it = S.estoque.filter(i => i.ativo !== false); const n = it.filter(i => { const si = E.stockInfo(i, S.estoqueCompras, t); return si.comprarAte && E.diffDays(t, si.comprarAte) <= 7; }).length; return plural(it.length, 'item', 'itens') + (n ? ' · ' + plural(n, 'para comprar', 'para comprar') + ' nos próximos 7 dias' : ' · nada para comprar esta semana'); },
+  estoque: () => resumoEst(true),
+  estoque2: () => resumoEst(false),
   fp: () => { const n = S.estoque.filter(i => i.ativo !== false && i.fpElegivel && !i.farmaciaPopular).length; return n ? plural(n, 'item pode', 'itens podem') + ' sair de graça' : 'Remédios e fraldas que saem de graça'; },
   produtos: () => plural(prodList().length, 'produto acompanhado', 'produtos acompanhados'),
   notinhas: () => plural((S.notas || []).length, 'notinha lançada', 'notinhas lançadas'),
@@ -2762,6 +2776,7 @@ document.addEventListener('click', async ev => {
   else if (b.dataset.delnota) armThen(b, 'Excluir?', async () => { try { const id = b.dataset.delnota; await del('notas', id); for (const l of S.lancamentos.filter(l => l.notaId === id)) await del('lancamentos', l.id); toast('Notinha excluída, junto com o gasto lançado por ela.'); } catch (x) { toast(errMsg(x)); } });
 });
 $('#addEst').onclick = () => editEst(null);
+$('#addEst2').onclick = () => editEst(null);
 
 
 
