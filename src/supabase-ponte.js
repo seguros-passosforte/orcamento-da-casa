@@ -194,7 +194,7 @@ async function bancos(){
     status = bancos ? 'Pedindo aos bancos os dados de agora (pode levar até 2 minutos)…' : 'Buscando na Pluggy…'; await desenha().catch(() => {});
     const { data, error } = await sb.functions.invoke('pluggy-sync', { body:{ force:!!force, atualizarBancos:!!bancos } });
     if (data && data.pedidos) console.log('pluggy pedidos', data.pedidos);
-    status = error ? 'Não foi possível buscar agora.' : data && data.pulou ? '' : data && data.erros && data.erros.length ? 'Atualizado, com avisos.' : 'Atualizado.';
+    status = error ? 'Não foi possível buscar agora.' : data && data.motivo ? 'Já tem uma atualização em andamento. Tente de novo em alguns minutos.' : data && data.pulou ? '' : data && data.erros && data.erros.length ? 'Atualizado, com avisos.' : 'Atualizado.';
     await desenha().catch(() => {});
     await concilia().catch(e => console.error(e));
     aplicaSaldos().catch(() => {});

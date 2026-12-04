@@ -37,10 +37,16 @@ Deno.serve(async (req) => {
         return json({ pulou: true, ultima: ult[0].terminado_em });
     }
 
-    // 3. trava: só uma sincronização por vez (índice único parcial)
+    // 3. trava: só uma sincronização por vez (índice único parcial).
+    //    Se o Supabase derrubar a função por tempo, a linha fica com status nulo e a trava nunca seria solta:
+    //    uma sincronização aberta há mais de 5 min é dada como abandonada antes de tentar a nova.
+    await db.from('pluggy_sync_log').update({ status: 'erro', terminado_em: new Date().toISOString(), erro: 'abandonada (a função foi interrompida por tempo)' })
+      .eq('casa_id', casa).eq('tipo', 'sync').is('status', null).lt('iniciado_em', new Date(Date.now() - 5 * 60e3).toISOString());
     const { data: log, error: le } = await db.from('pluggy_sync_log').insert({ casa_id: casa, tipo: 'sync' }).select('id').single();
     if (le) return json({ pulou: true, motivo: 'já está sincronizando' });
 
+    // o Supabase encerra a função perto de 150 s: tudo tem que caber em ~120 s
+    const inicio = Date.now(), PRAZO = 120e3;
     let criadas = 0, atualizadas = 0; const erros: string[] = [];
     try {
       // 4. chave temporária da Pluggy (vale 2 h, nunca é guardada)
@@ -52,7 +58,7 @@ Deno.serve(async (req) => {
 
       const { data: itens } = await db.from('pluggy_itens').select('item_id,atualizado_em').eq('casa_id', casa);
       // 4b. "Atualizar agora" tocado pela Ana: pede aos bancos uma busca na hora (no máximo 1 vez por hora por banco)
-      //     e espera até 100 s a Pluggy terminar. Nunca roda sozinho (a Pluggy proíbe atualização em lote agendada).
+      //     e espera até 50 s a Pluggy terminar (sobra tempo para copiar os dados). Nunca roda sozinho (a Pluggy proíbe atualização em lote agendada).
       const pedidos: Record<string, string> = {};
       if (body.atualizarBancos) {
         for (const { item_id, atualizado_em } of itens || []) {
@@ -60,7 +66,7 @@ Deno.serve(async (req) => {
           const r = await fetch(PLUGGY + '/items/' + item_id, { method: 'PATCH', headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' }, body: '{}' });
           pedidos[item_id] = r.ok ? 'pedido' : 'recusado ' + r.status + ' ' + (await r.text()).slice(0, 160);
         }
-        const fim = Date.now() + 100e3;
+        const fim = Date.now() + 50e3;
         while (Date.now() < fim && Object.values(pedidos).includes('pedido')) {
           await new Promise(r => setTimeout(r, 5000));
           for (const id of Object.keys(pedidos).filter(k => pedidos[k] === 'pedido')) {
@@ -70,6 +76,7 @@ Deno.serve(async (req) => {
         }
       }
       for (const { item_id } of itens || []) {
+        if (Date.now() - inicio > PRAZO) { erros.push('item ' + item_id.slice(0, 8) + ': ficou para a próxima (tempo)'); continue; }
         try {
           const it = await P('/items/' + item_id);
           await db.from('pluggy_itens').update({ status: it.status, atualizado_em: it.lastUpdatedAt || null }).eq('item_id', item_id);
