@@ -157,7 +157,8 @@ async function bancos(){
     const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + Number(c.saldo || 0), 0);
     /* para a conciliação do app: até quando o banco mandou dados e o saldo de cada conta ligada */
     { const ate = its.map(i => i.atualizado_em).filter(Boolean).sort()[0];
-      window.ocBancoInfo = { ate: ate ? new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(ate)) : null, quando: ate,
+      const ant = window.ocBancoInfo || {};
+      window.ocBancoInfo = { movDepois: ant.movDepois, ate: ate ? new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(ate)) : null, quando: ate,
         saldos: Object.fromEntries(cs.filter(c => c.tipo === 'BANK' && c.conta_app).map(c => [c.conta_app, Number(c.saldo || 0)])) }; }
     const linhas = its.map(i => {
       const cc = cs.filter(c => c.item_id === i.item_id);
@@ -235,6 +236,15 @@ async function bancos(){
     const d = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(quando));
     const vals = {}; for (const c of ligadas) vals[c.conta_app] = Math.round(((vals[c.conta_app] || 0) + Number(c.saldo || 0)) * 100) / 100;
     window.ocPluggyContas = vals;
+    /* conferência de dia inteiro (pedido da Ana, 07/12/2026): saldo dos bancos no fim do dia anterior =
+       saldo de agora menos o que já entrou/saiu hoje nas contas ligadas */
+    try { const { data:hoje } = await sb.from('pluggy_transacoes').select('account_id,valor,status').gte('data', d);
+      const ids = new Set(ligadas.map(c => c.account_id).filter(Boolean));
+      const { data:acs } = await sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar');
+      const okIds = new Set((acs || []).filter(c => c.tipo === 'BANK' && c.conta_app && !c.ignorar).map(c => c.account_id));
+      const mov = (hoje || []).filter(t => okIds.has(t.account_id) && t.status !== 'PENDING').reduce((x, t) => x + Number(t.valor || 0), 0);
+      window.ocBancoInfo = { ...(window.ocBancoInfo || {}), ate:d, movDepois:Math.round(mov * 100) / 100, saldos:vals };
+      if (window.ocRenderConcil) window.ocRenderConcil(); } catch (e) {}
     let tentativas = 0; const vai = () => { if (window.ocSaldosPluggy(vals, d, quando ? new Date(quando).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo', day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : d) === false && ++tentativas < 10) setTimeout(vai, 1500); };
     vai();
   };

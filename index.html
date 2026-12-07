@@ -450,7 +450,8 @@ async function bancos(){
     const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + Number(c.saldo || 0), 0);
     /* para a conciliação do app: até quando o banco mandou dados e o saldo de cada conta ligada */
     { const ate = its.map(i => i.atualizado_em).filter(Boolean).sort()[0];
-      window.ocBancoInfo = { ate: ate ? new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(ate)) : null, quando: ate,
+      const ant = window.ocBancoInfo || {};
+      window.ocBancoInfo = { movDepois: ant.movDepois, ate: ate ? new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(ate)) : null, quando: ate,
         saldos: Object.fromEntries(cs.filter(c => c.tipo === 'BANK' && c.conta_app).map(c => [c.conta_app, Number(c.saldo || 0)])) }; }
     const linhas = its.map(i => {
       const cc = cs.filter(c => c.item_id === i.item_id);
@@ -528,6 +529,15 @@ async function bancos(){
     const d = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(quando));
     const vals = {}; for (const c of ligadas) vals[c.conta_app] = Math.round(((vals[c.conta_app] || 0) + Number(c.saldo || 0)) * 100) / 100;
     window.ocPluggyContas = vals;
+    /* conferência de dia inteiro (pedido da Ana, 07/12/2026): saldo dos bancos no fim do dia anterior =
+       saldo de agora menos o que já entrou/saiu hoje nas contas ligadas */
+    try { const { data:hoje } = await sb.from('pluggy_transacoes').select('account_id,valor,status').gte('data', d);
+      const ids = new Set(ligadas.map(c => c.account_id).filter(Boolean));
+      const { data:acs } = await sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar');
+      const okIds = new Set((acs || []).filter(c => c.tipo === 'BANK' && c.conta_app && !c.ignorar).map(c => c.account_id));
+      const mov = (hoje || []).filter(t => okIds.has(t.account_id) && t.status !== 'PENDING').reduce((x, t) => x + Number(t.valor || 0), 0);
+      window.ocBancoInfo = { ...(window.ocBancoInfo || {}), ate:d, movDepois:Math.round(mov * 100) / 100, saldos:vals };
+      if (window.ocRenderConcil) window.ocRenderConcil(); } catch (e) {}
     let tentativas = 0; const vai = () => { if (window.ocSaldosPluggy(vals, d, quando ? new Date(quando).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo', day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : d) === false && ++tentativas < 10) setTimeout(vai, 1500); };
     vai();
   };
@@ -1465,7 +1475,10 @@ document.addEventListener('click', async ev => {
 let saldoEdit = false, saldoFonte = null;
 /* saldos vindos da Pluggy (app novo): abre a mesma tela de saldo já preenchida e salva.
    Se houver contas previstas sem baixa até a data, a tela pede para a Ana marcar o que já saiu (o resto vai para o dia seguinte) */
-window.ocSaldosPluggy = (vals, d, quando) => {
+/* 07/12/2026 (Ana): o app não abre mais a tela de saldos sozinho. Os bancos chegam 1 vez por dia e a
+   conferência é feita por dia inteiro, na Conciliação com os bancos (aba Mês). Atualizar saldos fica só no botão. */
+window.ocSaldosPluggy = (vals, d, quando) => { if (!ready || !S.config) return false; return true; };
+window.ocSaldosPluggyAbrir = (vals, d, quando) => {
   if (!ready || !S.config || saldoEdit || (S.config.saldoData && d <= S.config.saldoData)) return false;
   saldoFonte = 'Pluggy (' + quando + ')'; saldoEdit = true; foldState.dinheiro = false; setTab('contas');
   requestAnimationFrame(() => {
@@ -3116,6 +3129,7 @@ const aprendido = d => { const k = pgChave(d); return k ? ((S.config || {}).apre
 const PG_COMUNS = new Set(['enviado','enviada','recebido','recebida','pagamento','pagto','transferencia','compra','debito','credito','automatico','conta','cartao','para','com','mes','parte','luz','agua','casa','ltda','eireli','servicos','brasil','sa']);
 const pgPalavras = s => E.normName(s).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !PG_COMUNS.has(w));
 const pgParecido = (desc, e) => { const a = new Set(pgPalavras(desc)); return pgPalavras((e.nome || '') + ' ' + (e.conta || '') + ' ' + (e.obs || '')).some(w => a.has(w)); };
+window.ocRenderConcil = () => { try { renderPgFila(); } catch (e) {} };
 window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   if (!ready || !S.config) return false;
   const contaDe = Object.fromEntries((contas || []).map(c => [c.account_id, c]));
@@ -3276,10 +3290,11 @@ function renderPgFila(){
   const falta = faltaNoBanco(), bi = window.ocBancoInfo || {};
   /* saldo: bancos ligados + contas que você informa à mão (ex.: Itaú) x o que o app calcula para a mesma data */
   let status = '';
-  if (bi.ate && bi.saldos && S.config && S.config.saldoData && bi.ate >= S.config.saldoData) {
+  const dia = bi.ate && bi.movDepois != null ? E.addDays(bi.ate, -1) : null; /* último dia inteiro que o banco já mostrou */
+  if (dia && bi.saldos && S.config && S.config.saldoData && dia >= S.config.saldoData) {
     const manuais = Object.entries(S.config.saldosContas || {}).filter(([k]) => !(k in bi.saldos)).reduce((x, [, v]) => x + (Number(v.saldo) || 0), 0);
-    const banco = E.r2(Object.values(bi.saldos).reduce((x, v) => x + v, 0) + manuais), app = saldoPrevistoEm(bi.ate), dif = app == null ? null : E.r2(banco - app);
-    status = '<div class="kv"><span>Bancos (' + dm(bi.ate) + ')</span><span class="num">' + fmt(banco) + '</span></div><div class="kv"><span>App na mesma data</span><span class="num">' + (app == null ? '—' : fmt(app)) + '</span></div>' +
+    const banco = E.r2(Object.values(bi.saldos).reduce((x, v) => x + v, 0) - bi.movDepois + manuais), app = saldoPrevistoEm(dia), dif = app == null ? null : E.r2(banco - app);
+    status = '<div class="kv"><span>Bancos no fim de ' + dm(dia) + '</span><span class="num">' + fmt(banco) + '</span></div><div class="kv"><span>App na mesma data</span><span class="num">' + (app == null ? '—' : fmt(app)) + '</span></div>' +
       (dif == null ? '' : Math.abs(dif) < 0.01 ? '<p class="hint pos" style="margin:2px 0 6px"><b>✓ O app é o espelho dos bancos.</b></p>' : '<p class="hint" style="margin:2px 0 6px;color:var(--warn)"><b>Diferença de ' + fmt(Math.abs(dif)) + '</b> (o banco tem ' + (dif < 0 ? 'menos' : 'mais') + '). As listas abaixo mostram de onde ela vem.</p>');
   }
   if (!pgFila.length && !falta.length && !status) { el.innerHTML = ''; return; }
