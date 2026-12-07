@@ -1043,21 +1043,26 @@ function auditoria(){
   if (c.saldoData) { const t = today();
     for (const k of new Set([c.saldoData.slice(0, 7), t.slice(0, 7)])) for (const r of E.project(S, k).rows)
       if (r.date > c.saldoData && r.date < t && r.valor !== 0 && ['r', 'p', 'q'].includes(r.src) && !paidAt(r) && !ok.has(r.key)) itens.push({ tipo:'venc', r }); }
+  /* f) valor "a confirmar" que vence hoje ou nos próximos 2 dias: pergunta antes */
+  { const t = today(), ate = E.addDays(t, 2), vistos = new Set();
+    for (const k of new Set([t.slice(0, 7), ate.slice(0, 7)])) for (const r of E.project(S, k).rows)
+      if (r.aConfirmar && ['r', 'p'].includes(r.src) && r.date >= t && r.date <= ate && r.valor !== 0 && !paidAt(r) && !ok.has('ac:' + r.key) && !vistos.has(r.key)) { vistos.add(r.key); itens.push({ tipo:'aconf', r }); } }
   /* e) quantidade comprada para o estoque que ficou em dúvida */
   for (const c of S.estoqueCompras) if (c.conferir) { const e = S.estoque.find(x => x.id === c.itemId); itens.push({ tipo:'estq', c, nome:e ? e.nome : c.itemId, un:e && e.unidade === 'kg' ? 'kg' : ((e && e.unidade) || 'unidade') + 's' }); }
   /* d) conferência com o banco */
   const cf = (c.conferencias || []).slice(-1)[0];
-  if (cf && Math.abs(cf.dif) > 50 && !ok.has('conf:' + cf.em)) itens.push({ tipo:'conf', cf });
+  if (cf && Math.abs(cf.dif) >= 0.01 && !ok.has('conf:' + cf.em)) itens.push({ tipo:'conf', cf });
   return { itens, cf };
 }
 function saudeAviso(aviso){
   const { itens, cf } = auditoria();
-  const confTxt = cf ? 'Banco em ' + dm(cf.data) + ': ' + (Math.abs(cf.dif) <= 50 ? 'bateu com o app' + (Math.abs(cf.dif) >= 0.01 ? ' (diferença de ' + fmt(Math.abs(cf.dif)) + ')' : '') : 'diferença de ' + fmt(Math.abs(cf.dif))) + '.' : 'Atualize os saldos (aba Contas) para conferir o app com o banco.';
+  const confTxt = cf ? 'Banco em ' + dm(cf.data) + ': ' + (Math.abs(cf.dif) < 0.01 ? 'bateu com o app' : 'diferença de ' + fmt(Math.abs(cf.dif))) + '.' : 'Atualize os saldos (aba Contas) para conferir o app com o banco.';
   if (!itens.length) return aviso('saude', 'good', '<b>✓ Dados conferidos</b>', '<p>Nenhuma compra repetida, nada sem categoria e nenhuma conta vencida sem baixa. ' + confTxt + '</p>');
   const linha = it => {
     if (it.tipo === 'dup') return '<div class="sd"><p><b>Compra repetida?</b> ' + fmt(it.a.valor) + ' em ' + dm(it.a.data) + ' (' + esc(it.a.desc || it.a.cat) + ') e em ' + dm(it.b.data) + ' (' + esc(it.b.desc || it.b.cat) + ').</p><div class="actions"><button class="btn small" type="button" data-sdok="' + esc(it.par) + '">São compras diferentes</button><button class="btn small" type="button" data-sddel="' + esc(it.b.id) + '">É a mesma: excluir a de ' + dm(it.b.data) + '</button></div></div>';
     if (it.tipo === 'cat') return '<div class="sd"><p><b>Confirmar compra:</b> ' + fmt(it.l.valor) + ' em ' + dm(it.l.data) + ' (' + esc(it.l.desc || '') + '). Escolha a categoria:</p><div class="actions"><select data-sdcat="' + esc(it.l.id) + '">' + E.CATEGORIAS.filter(x => x !== 'Receitas' && x !== 'Cartão').map(x => '<option' + (x === E.normCat(it.l.cat) ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small primary" type="button" data-sdcatok="' + esc(it.l.id) + '">Confirmar</button></div></div>';
-    if (it.tipo === 'venc') return '<div class="sd"><p><b>Venceu em ' + dm(it.r.date) + ':</b> ' + esc(it.r.nome) + ' (' + fmt(Math.abs(it.r.valor)) + '). Foi ' + (it.r.valor > 0 ? 'recebido' : 'pago') + '?</p><div class="actions"><button class="btn small primary" type="button" data-sdpay="' + esc(it.r.key) + '">Sim, dar baixa</button><button class="btn small" type="button" data-edit="' + esc(it.r.key) + '">Ainda não: mudar a data</button></div></div>';
+    if (it.tipo === 'venc') return '<div class="sd"><p><b>Venceu em ' + dm(it.r.date) + ':</b> ' + esc(it.r.nome) + ' (' + fmt(Math.abs(it.r.valor)) + '). Foi ' + (it.r.valor > 0 ? 'recebido' : 'pago') + '?</p><div class="actions"><button class="btn small primary" type="button" data-sdpay="' + esc(it.r.key) + '">Sim, dar baixa</button><button class="btn small" type="button" data-edit="' + esc(it.r.key) + '">Vai ser outro dia</button><button class="btn small" type="button" data-sdnao="' + esc(it.r.key) + '">Não vai acontecer</button></div></div>';
+    if (it.tipo === 'aconf') return '<div class="sd"><p><b>Confirme o valor (' + (it.r.date === today() ? 'hoje' : dm(it.r.date)) + '):</b> ' + esc(it.r.nome) + ' está previsto em ' + fmt(Math.abs(it.r.valor)) + '. Está certo?</p><div class="actions"><button class="btn small primary" type="button" data-sdok="ac:' + esc(it.r.key) + '">Está certo</button><button class="btn small" type="button" data-edit="' + esc(it.r.key) + '">Mudar valor ou data</button><button class="btn small" type="button" data-sdnao="' + esc(it.r.key) + '">Não vai acontecer</button></div></div>';
     if (it.tipo === 'estq') return '<div class="sd"><p><b>Quantidade comprada:</b> ' + esc(it.nome) + ' em ' + dm(it.c.data) + ' (' + fmt(it.c.valor) + '). A nota não dizia quantas vêm no pacote. Quantas foram?</p><div class="actions"><input type="text" inputmode="decimal" data-sdq="' + esc(it.c.id) + '" value="' + String(it.c.unidades).replace('.', ',') + '" style="width:80px;text-align:right"> <span class="hint">' + esc(it.un) + '</span><button class="btn small primary" type="button" data-sdqok="' + esc(it.c.id) + '">Confirmar</button></div></div>';
     if (it.tipo === 'conf') return '<div class="sd"><p><b>O banco não bateu com o app:</b> em ' + dm(it.cf.data) + ' o app previa ' + fmt(it.cf.previsto) + ' e o banco tinha ' + fmt(it.cf.real) + ' (' + (it.cf.dif < 0 ? 'falta lançar uma saída de cerca de ' : 'falta lançar uma entrada de cerca de ') + fmt(Math.abs(it.cf.dif)) + ', ou uma conta prevista não saiu).</p><div class="actions"><button class="btn small" type="button" data-sdok="conf:' + esc(it.cf.em) + '">Já conferi</button></div></div>';
     return '';
@@ -1141,7 +1146,14 @@ function abrirBaixa(key){
 }
 async function auditOk(k){ try { await retry(() => db.doc('config/geral').set({...S.config, auditOk:[...new Set([...(S.config.auditOk || []), ...[].concat(k)])].slice(-200)})); } catch (x) { toast(errMsg(x)); } }
 document.addEventListener('click', async ev => {
-  const b = ev.target.closest('[data-sdok],[data-sddel],[data-sdcatok],[data-sdpay],[data-sdqok]'); if (!b) return;
+  const b = ev.target.closest('[data-sdok],[data-sddel],[data-sdcatok],[data-sdpay],[data-sdqok],[data-sdnao]'); if (!b) return;
+  /* previsão que não vai acontecer: zera só este mês (nada é apagado) */
+  if (b.dataset.sdnao) return armThen(b, 'Tirar da previsão?', async () => { const k = b.dataset.sdnao, [src, id, mk] = k.split(':'), hojeTxt = ' | ' + dm(today()) + ': tirada da previsão pela Ana (não vai acontecer)';
+    try {
+      if (src === 'r') { const d = S.recorrentes.find(x => x.id === id); await put('recorrentes', {...d, ajustes:{...(d.ajustes || {}), [mk]:0}}); }
+      else if (src === 'p') { const d = S.pontuais.find(x => x.id === id); await put('pontuais', {...d, planejado:0, aConfirmar:false, obs:(d.obs || '') + hojeTxt}); }
+      else if (src === 'q') { const d = S.periodicas.find(x => x.id === id); await put('periodicas', {...d, ultima:mk}); }
+      toast('Tirado da previsão.'); } catch (x) { toast(errMsg(x)); } });
   if (b.dataset.sdqok) { const c = S.estoqueCompras.find(x => x.id === b.dataset.sdqok), v = parseBR(document.querySelector('[data-sdq="' + CSS.escape(c.id) + '"]').value); if (!(v > 0)) return toast('Informe a quantidade.');
     const { conferir, ...resto } = c; try { await put('estoqueCompras', {...resto, unidades:v}); toast('Quantidade confirmada.'); } catch (x) { toast(errMsg(x)); } return; }
   if (b.dataset.sdok) return auditOk(b.dataset.sdok);
@@ -1181,10 +1193,19 @@ function renderSaldoNow(){
     el.innerHTML = (saldoFonte ? '<p class="hint" style="margin:0 0 6px"><b>Saldos novos dos bancos (' + esc(saldoFonte) + ').</b> As contas ligadas já vieram preenchidas; o Itaú continua como você informou. Confira e confirme.</p>' : '<p class="hint" style="margin:0 0 6px">Digite o saldo de cada conta como está no app do banco. Negativo com sinal de menos, por exemplo -120,00.</p>') +
       '<div style="display:flex;flex-direction:column;gap:6px">' + ks.map(k => '<div class="kv" style="align-items:center"><label for="sc-' + k + '">' + esc(CONTA_NOME[k] || k) + '</label><input id="sc-' + k + '" data-sc="' + k + '" type="text" inputmode="decimal" class="amount-in" style="max-width:130px;text-align:right" value="' + (Number(sc[k].saldo) || 0).toLocaleString('pt-BR', {minimumFractionDigits:2, maximumFractionDigits:2}) + '"></div>').join('') +
       '<div class="kv" style="padding-top:6px;border-top:1px solid var(--line)"><span><b>Total</b></span><span class="num" id="scTot"></span></div>' +
-      '<div class="kv" style="align-items:center"><label for="scData">Data dos saldos</label><input id="scData" type="date" value="' + today() + '" style="max-width:150px"></div></div>' +
+      '<div class="kv" style="align-items:center"><label for="scData">Data dos saldos</label><input id="scData" type="date" value="' + today() + '" style="max-width:150px"></div><div id="scConf"></div></div>' +
       '<div class="actions"><button class="btn primary" type="button" id="scGo">Salvar saldos</button><button class="btn" type="button" id="scNo">Cancelar</button><span class="err" id="scErr" role="alert"></span></div>';
-    const tot = () => { let t = 0, ok = true; $$('[data-sc]').forEach(i => { const v = parseBR(i.value); if (isNaN(v)) ok = false; else t += v; }); $('#scTot').innerHTML = ok ? '<b>' + fmt(E.r2(t)) + '</b>' : '—'; return ok ? E.r2(t) : NaN; };
-    $$('[data-sc]').forEach(i => i.addEventListener('input', tot)); tot();
+    /* conferência antes de salvar: o que o app esperava nessa data x o que os bancos mostram */
+    const confere = t => { const el2 = $('#scConf'); if (!el2) return; const d = ($('#scData') || {}).value, prev = d ? saldoPrevistoEm(d) : null;
+      if (prev == null || isNaN(t)) { el2.innerHTML = ''; return; }
+      const dif = E.r2(t - prev), fila = (pgFila || []).filter(f => f.t.data <= d), somaFila = E.r2(fila.reduce((x, f) => x + (f.t.tipo === 'DEBIT' ? -1 : 1) * Math.abs(Number(f.t.valor)), 0));
+      el2.innerHTML = '<div class="kv"><span>O app esperava em ' + dm(d) + '</span><span class="num">' + fmt(prev) + '</span></div>' +
+        (Math.abs(dif) < 0.01 ? '<p class="hint pos" style="margin:2px 0">✓ Bateu exato com o app.</p>'
+          : '<p class="hint" style="margin:2px 0;color:var(--warn)"><b>Diferença de ' + fmt(Math.abs(dif)) + '</b> (' + (dif < 0 ? 'o banco tem menos' : 'o banco tem mais') + ' do que o app esperava).' +
+            (fila.length ? ' ' + plural(fila.length, 'movimento do banco ainda não classificado', 'movimentos do banco ainda não classificados') + ' (' + fmt(Math.abs(somaFila)) + ') em "Do banco, a classificar", na aba Mês.' : '') +
+            ' Pode ser um gasto não lançado, uma conta prevista que não saiu, ou uma previsão com valor diferente. A lista abaixo ajuda a achar. A diferença fica pendente em Pontos para conferir, na aba Mês, até ser explicada.</p>'); };
+    const tot = () => { let t = 0, ok = true; $$('[data-sc]').forEach(i => { const v = parseBR(i.value); if (isNaN(v)) ok = false; else t += v; }); $('#scTot').innerHTML = ok ? '<b>' + fmt(E.r2(t)) + '</b>' : '—'; confere(ok ? E.r2(t) : NaN); return ok ? E.r2(t) : NaN; };
+    $$('[data-sc]').forEach(i => i.addEventListener('input', tot)); $('#scData').addEventListener('change', tot); tot();
     $('#scNo').onclick = () => { saldoEdit = false; saldoFonte = null; renderSaldoNow(); };
     $('#scGo').onclick = async () => {
       const d = $('#scData').value, total = tot(); $('#scErr').textContent = '';
@@ -1216,7 +1237,7 @@ function renderSaldoNow(){
         novo[k] = {...old, saldo:v, data:d, fonte:saldoFonte && k in (window.ocPluggyContas || {}) ? saldoFonte : mudou ? 'Ana pelo app (' + dm(d) + ', ' + hm + ')' : (old.fonte || '')}; if (mudou) delete novo[k].obs; });
       const prev = saldoPrevistoEm(d), conf = prev == null ? null : { data:d, previsto:prev, real:total, dif:E.r2(total - prev), em:new Date().toISOString() };
       try { await retry(() => db.doc('config/geral').set({...S.config, saldosContas:novo, saldoInicial:total, saldoData:d, aposSaldo:{}, ...(conf ? { conferencias:[...(S.config.conferencias || []), conf].slice(-12) } : {})})); saldoEdit = false; saldoFonte = null;
-        toast(conf ? (Math.abs(conf.dif) <= 50 ? 'Saldos salvos. O banco bateu com o app' + (Math.abs(conf.dif) >= 0.01 ? ' (diferença de ' + fmt(Math.abs(conf.dif)) + ')' : '') + '.' : 'Saldos salvos. Diferença de ' + fmt(Math.abs(conf.dif)) + ' entre o banco e o app: veja em Pontos para conferir, na aba Mês.') : 'Saldos salvos.'); } catch (x) { $('#scErr').textContent = errMsg(x); }
+        toast(conf ? (Math.abs(conf.dif) < 0.01 ? 'Saldos salvos. O banco bateu com o app.' : 'Saldos salvos. Diferença de ' + fmt(Math.abs(conf.dif)) + ' entre o banco e o app: veja em Pontos para conferir, na aba Mês.') : 'Saldos salvos.'); } catch (x) { $('#scErr').textContent = errMsg(x); }
     };
     return;
   }
@@ -2758,6 +2779,9 @@ const pgSb = () => window.ocSupabase;
 const pgMarca = async (id, vinculo, situacao) => { try { await pgSb().from('pluggy_transacoes').update({ vinculo, situacao }).eq('pluggy_id', id); } catch (e) {} };
 const pgIgnorar = t => /grunheidt|ana paula|noemi rute|noemi r\b|transfer[eê]ncia entre contas|mesma titularidade|reserva|cofrinho|caixinha|aplica[çc][ãa]o|resgate|rendimento|investimento|cdb|tesouro/i.test(t.descricao || '');
 const pgFatura = t => /fatura|pag(amento|to)?\.? ?(de )?cart[ãa]o|pgto cart|pag fat/i.test(t.descricao || '');
+/* quem é quem: o app aprende com cada classificação (fila "Lançar" ou gasto lançado que bateu com o banco) e sugere da próxima vez */
+const pgChave = d => E.normName(d).replace(/\|/g, ' ').replace(/^(pix (enviado|recebido)|pagamento (com pix|efetuado)|transferencia (recebida|enviada)|ted (recebida|enviada)|compra( no debito)?)\s*/, '').replace(/[0-9*#.\/-]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ');
+const aprendido = d => { const k = pgChave(d); return k ? ((S.config || {}).aprendido || {})[k] || null : null; };
 const PG_COMUNS = new Set(['enviado','enviada','recebido','recebida','pagamento','pagto','transferencia','compra','debito','credito','automatico','conta','cartao','para','com','mes','parte','luz','agua','casa','ltda','eireli','servicos','brasil','sa']);
 const pgPalavras = s => E.normName(s).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !PG_COMUNS.has(w));
 const pgParecido = (desc, e) => { const a = new Set(pgPalavras(desc)); return pgPalavras((e.nome || '') + ' ' + (e.conta || '') + ' ' + (e.obs || '')).some(w => a.has(w)); };
@@ -2780,6 +2804,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   const usados = new Set(), pagosNovos = {};
   const marcaPago = (m, k, d) => { (pagosNovos[m] = pagosNovos[m] || {...(S.pagos[m] || {})})[k] = d; };
   const pagoJa = k => isPaid(k) || Object.values(pagosNovos).some(x => x[k]);
+  const novosAprendidos = {};
   const fila = [], vinc = new Set((vinculados || []).flatMap(x => String(x || '').split('+')));
   for (const t of (trans || []).filter(t => t.data >= PG_DESDE && !t.situacao && t.status !== 'PENDING').sort((a, b) => a.data.localeCompare(b.data))) {
     const c = contaDe[t.account_id]; if (!c || c.ignorar || !c.conta_app) continue;
@@ -2858,6 +2883,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
         const l = ls[0]; usados.add('l:' + l.id);
         const meio = cartao ? 'cartao:' + cartao : 'conta';
         await put('lancamentos', {...l, meio, ...(cartao && np > 1 ? { parcelas:np } : {}), ...(!cartao ? { conta:c.conta_app } : {}), pluggy:t.pluggy_id });
+        { const k = pgChave(t.descricao); if (k && l.cat) novosAprendidos[k] = { cat:E.normCat(l.cat), desc:l.desc || '', em:t.data }; }
         await pgMarca(t.pluggy_id, 'l:' + l.id, 'conciliada'); continue;
       }
       if (ls.length > 1) { fila.push({ t, c, cartao, duplos: ls }); continue; }
@@ -2865,6 +2891,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
     fila.push({ t, c, cartao });
   }
   for (const [m, itens] of Object.entries(pagosNovos)) { try { await retry(() => db.collection('pagos').doc(m).set({ itens })); } catch (e) {} }
+  if (Object.keys(novosAprendidos).length) { try { await retry(() => db.doc('config/geral').set({...S.config, faturasReais:fr, aprendido:{...(S.config.aprendido || {}), ...novosAprendidos}})); } catch (e) {} }
   pgFila = fila; renderPgFila();
   if (feitos.length) toast(feitos.length === 1 ? feitos[0] : plural(feitos.length, 'baixa automática', 'baixas automáticas') + ' pelo banco: ' + feitos.slice(0, 3).join(' · ') + (feitos.length > 3 ? '…' : ''));
 };
@@ -2875,10 +2902,11 @@ function renderPgFila(){
   const cats = E.CATEGORIAS.filter(x => x !== 'Receitas' && x !== 'Empréstimos');
   el.innerHTML = '<details class="panel" id="pgFilaBox"' + (store.get('oc-pgfila') === '0' ? '' : ' open') + '><summary class="panel-head" style="cursor:pointer"><h2>Do banco, a classificar <span class="pill warn">' + pgFila.length + '</span></h2></summary>' +
     '<p class="hint">Movimentos que chegaram do banco e não batem com nada no app. Escolha a categoria para lançar, ou ignore se não for gasto da casa.</p><div class="ledger">' +
-    pgFila.map((f, i) => { const t = f.t, saida = t.tipo === 'DEBIT', cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1;
+    pgFila.map((f, i) => { const t = f.t, saida = t.tipo === 'DEBIT', cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1, ap = aprendido(t.descricao);
       return '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto;align-items:start"><span class="d">' + dm(t.data) + '</span><span class="t"><b>' + esc(t.descricao || '') + '</b><small>' + esc(nomeConta(f)) + (np > 1 ? ' · ' + np + 'x de ' + fmt(Math.abs(Number(t.valor))) + ' (total ' + fmt(Math.abs(Number(t.valor)) * np) + '), uma por mês' : '') +
+        (ap ? ' · <b>da última vez: ' + esc(ap.desc ? ap.desc + ' (' + ap.cat + ')' : ap.cat) + '</b>' : '') +
         (f.duvida ? ' · pode ser: ' + f.duvida.map(e => esc(e.nome)).join(' ou ') : '') + (f.duplos ? ' · ' + f.duplos.length + ' lançamentos iguais no app' : '') + '</small>' +
-        '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option>' + esc(x) + '</option>').join('') + '</select><button class="btn small" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
+        '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option' + (ap && ap.cat === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small' + (ap ? ' primary' : '') + '" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
         '<button class="btn small" type="button" data-pgign="' + i + '">Ignorar</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div></details>';
   $('#pgFilaBox').addEventListener('toggle', ev => store.set('oc-pgfila', ev.target.open ? '1' : '0'));
 }
@@ -2894,8 +2922,10 @@ document.addEventListener('click', async ev => {
       await pgMarca(t.pluggy_id, 'p:' + id, 'importada');
     } else {
       const cat = (document.querySelector('[data-pgcat="' + i + '"]') || {}).value; if (!cat) { toast('Escolha a categoria.'); return; }
-      const id = 'pg-' + id8, v = E.r2(Math.abs(Number(t.valor)) * (f.cartao && np > 1 ? np : 1));
-      await put('lancamentos', { id, data:t.data, desc:t.descricao || '', valor:v, cat, meio:f.cartao ? 'cartao:' + f.cartao : 'conta', ...(f.cartao && np > 1 ? { parcelas:np } : {}), ...(!f.cartao ? { conta:f.c.conta_app } : {}), origem:'pluggy', pluggy:t.pluggy_id, obs:'Do banco (Pluggy)' + (np > 1 ? ' · parcelado em ' + np + 'x' : '') });
+      const id = 'pg-' + id8, v = E.r2(Math.abs(Number(t.valor)) * (f.cartao && np > 1 ? np : 1)), ap = aprendido(t.descricao), k = pgChave(t.descricao);
+      const desc = ap && ap.cat === cat && ap.desc ? ap.desc : (t.descricao || '');
+      if (k) await retry(() => db.doc('config/geral').set({...S.config, aprendido:{...(S.config.aprendido || {}), [k]:{ cat, desc, em:t.data }}}));
+      await put('lancamentos', { id, data:t.data, desc, valor:v, cat, meio:f.cartao ? 'cartao:' + f.cartao : 'conta', ...(f.cartao && np > 1 ? { parcelas:np } : {}), ...(!f.cartao ? { conta:f.c.conta_app } : {}), origem:'pluggy', pluggy:t.pluggy_id, obs:'Do banco (Pluggy)' + (np > 1 ? ' · parcelado em ' + np + 'x' : '') });
       await pgMarca(t.pluggy_id, 'l:' + id, 'importada');
     }
     pgFila.splice(i, 1); renderPgFila();
