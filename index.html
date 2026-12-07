@@ -1281,7 +1281,7 @@ function renderMes(p){
   const t = today();
   const tk = t.slice(0, 7), seen = new Set();
   const upcoming = [...E.project(S, tk).rows, ...E.project(S, E.addMonth(tk, 1)).rows]
-    .filter(r => { if (seen.has(r.key)) return false; seen.add(r.key); return r.date >= t && r.valor !== 0 && !paidAt(r); }).slice(0, 15);
+    .filter(r => { if (seen.has(r.key)) return false; seen.add(r.key); return r.date >= t && r.valor !== 0 && !paidAt(r); }).slice(0, 80);
   const el = $('#nextList'), inteiro = calInteiro || month !== tk;
   el.classList.toggle('cal', inteiro);
   { const h2 = $('[data-fold="proximos"] > .panel-head > h2'), nome = month === tk ? 'Próximos vencimentos' : 'Contas de ' + mName(month); const fb = h2 && h2.querySelector('.fold-btn'); if (fb) fb.textContent = nome; else if (h2) h2.textContent = nome; }
@@ -1291,9 +1291,9 @@ function renderMes(p){
     if (month === tk) el.insertAdjacentHTML('beforeend', '<button class="btn small" type="button" id="calToggle" style="margin-top:8px;align-self:flex-start">Ver só os próximos</button>');
     const ct = $('#calToggle'); if (ct) ct.onclick = () => { calInteiro = false; renderMes(p); applyFolds(); };
   } else {
-  const vis = nextMais ? upcoming : upcoming.slice(0, 5);
-  $('#nextList').innerHTML = upcoming.length ? vis.map(r => rowHTML(r)).join('') +
-    (upcoming.length > 5 ? '<button class="btn small" type="button" id="nextMore" style="margin-top:8px;align-self:flex-start">' + (nextMais ? 'Ver menos' : 'Ver mais ' + (upcoming.length - 5)) + '</button>' : '') : '<div class="empty">Nada pendente a partir de hoje.</div>';
+  const upG = agruparFaturas(upcoming), vis = nextMais ? upG : upG.slice(0, 5);
+  $('#nextList').innerHTML = upG.length ? vis.map(r => rowHTML(r, r._fat ? { check:false, clickable:false, feito:false } : {})).join('') +
+    (upG.length > 5 ? '<button class="btn small" type="button" id="nextMore" style="margin-top:8px;align-self:flex-start">' + (nextMais ? 'Ver menos' : 'Ver mais ' + (upG.length - 5)) + '</button>' : '') : '<div class="empty">Nada pendente a partir de hoje.</div>';
   const nm = $('#nextMore'); if (nm) nm.onclick = () => { nextMais = !nextMais; renderMes(p); applyFolds(); };
   $('#nextList').insertAdjacentHTML('beforeend', '<button class="btn small" type="button" id="calToggle" style="margin-top:8px;align-self:flex-start">Ver o mês inteiro, com o saldo de cada dia</button>');
   $('#calToggle').onclick = () => { calInteiro = true; renderMes(p); applyFolds(); };
@@ -1549,6 +1549,18 @@ function renderSaldoNow(){
   $('#scEdit').onclick = () => { saldoEdit = true; renderSaldoNow(); const f = $('[data-sc]'); if (f) f.focus(); };
 }
 /* faturas: soma por cartão do que vence na próxima fatura (compras lançadas, parcelas, fixas e a reserva dos tetos) */
+/* compras do cartão viram uma linha só por fatura (cartão + vencimento), com o saldo recalculado na sequência */
+function agruparFaturas(rows){
+  if (!rows.length) return rows;
+  const base = rows[0].saldo - rows[0].valor, out = [], grupos = new Map();
+  for (const r of rows) { const c = r.valor < 0 && !r.faturaPaga ? cartaoDoEvento(r) : null;
+    if (!c) { out.push({ ...r }); continue; }
+    const k = c.id + '|' + r.date; let g = grupos.get(k);
+    if (!g) { g = { key:'x:fat:' + k, date:r.date, nome:'Fatura ' + c.nome.replace(/^Cartão /, ''), grupo:'Cartão', conta:'', valor:0, n:0, _fat:true }; grupos.set(k, g); out.push(g); }
+    g.valor = E.r2(g.valor + r.valor); g.n++; g.conta = plural(g.n, 'item', 'itens'); }
+  let s = base; for (const r of out) { s = E.r2(s + r.valor); r.saldo = s; }
+  return out;
+}
 function cartaoDoEvento(r){
   const cs = E.cartoes(S), conta = String(r.conta || '');
   const doc = r.id ? (S.recorrentes.find(x => x.id === r.id) || S.pontuais.find(x => x.id === r.id)) : null;
@@ -1832,7 +1844,7 @@ function renderCal(p){
   if (!p.rows.length) { $('#nextList').innerHTML = '<div class="empty">Nenhum movimento previsto para ' + mName(month) + '.</div>'; return; }
   const t = today(), atual = month === t.slice(0, 7);
   const passados = atual ? p.rows.filter(r => r.date < t) : [];
-  const rows = (atual && !calPassado) ? p.rows.filter(r => r.date >= t) : p.rows;
+  const rows = agruparFaturas((atual && !calPassado) ? p.rows.filter(r => r.date >= t) : p.rows);
   let h = '';
   if (passados.length) h += '<button class="btn small" type="button" id="calPast" style="align-self:flex-start;margin-bottom:6px">' + (calPassado ? 'Esconder dias anteriores' : 'Ver dias anteriores (' + plural(passados.length, 'item', 'itens') + ')') + '</button>';
   const ini = (atual && !calPassado && rows.length) ? rows[0].saldo - rows[0].valor : p.opening;
@@ -1840,7 +1852,7 @@ function renderCal(p){
   let last = '';
   for (const r of rows) {
     if (r.date !== last) { last = r.date; h += '<div class="daysep">' + WD[new Date(r.date + 'T12:00').getDay()] + ', ' + dm(r.date) + '</div>'; }
-    h += rowHTML(r);
+    h += rowHTML(r, r._fat ? { check:false, clickable:false, feito:false } : {});
   }
   $('#nextList').innerHTML = h;
   const cp = $('#calPast'); if (cp) cp.onclick = () => { calPassado = !calPassado; renderMes(p); applyFolds(); };
