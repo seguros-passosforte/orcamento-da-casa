@@ -2798,6 +2798,9 @@ const pgRendimento = t => /rendimento|remunera[çc][ãa]o/i.test(t.descricao || 
 const pgFatura = t => /fatura|pag(amento|to)?\.? ?(de )?cart[ãa]o|pgto cart|pag fat/i.test(t.descricao || '');
 /* quem é quem: o app aprende com cada classificação (fila "Lançar" ou gasto lançado que bateu com o banco) e sugere da próxima vez */
 const pgChave = d => E.normName(d).replace(/\|/g, ' ').replace(/^(pix (enviado|recebido)|pagamento (com pix|efetuado)|transferencia (recebida|enviada)|ted (recebida|enviada)|compra( no debito)?)\s*/, '').replace(/[0-9*#.\/-]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ');
+const PG_CAT = [[/supermarket|grocer|mercad/i, 'Mercado'], [/pharma|drug|farm/i, 'Farmácia'], [/gas station|fuel|taxi|ride|parking|toll|public transport|combust|transporte/i, 'Transporte'],
+  [/bank fee|interest|tax on financial|iof|tarifa|juros/i, 'Juros e tarifas de banco'], [/butcher|açoug|acoug/i, 'Açougue']];
+const sugerePluggy = t => { const c = String((t.metadata && t.metadata.categoria) || ''); for (const [re, cat] of PG_CAT) if (re.test(c)) return cat; return null; };
 const aprendido = d => { const k = pgChave(d); return k ? ((S.config || {}).aprendido || {})[k] || null : null; };
 const PG_COMUNS = new Set(['enviado','enviada','recebido','recebida','pagamento','pagto','transferencia','compra','debito','credito','automatico','conta','cartao','para','com','mes','parte','luz','agua','casa','ltda','eireli','servicos','brasil','sa']);
 const pgPalavras = s => E.normName(s).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !PG_COMUNS.has(w));
@@ -2824,7 +2827,9 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   const novosAprendidos = {}, vincAll = new Set((vinculados || []).flatMap(x => String(x || '').split('+')));
   const ligar = (id, vin, sit) => { if (vin) String(vin).split('+').forEach(k => vincAll.add(k)); return pgMarca(id, vin, sit); };
   const fila = [], vinc = new Set((vinculados || []).flatMap(x => String(x || '').split('+')));
-  for (const t of (trans || []).filter(t => t.data >= PG_DESDE && !t.situacao && t.status !== 'PENDING').sort((a, b) => a.data.localeCompare(b.data))) {
+  /* compra no cartão ainda pendente no banco (ex.: Nubank) já entra: no cartão ela vira fatura de qualquer jeito.
+     Quando o banco confirmar com outro código, o app religa ao mesmo lançamento (pluggyPend), sem duplicar. */
+  for (const t of (trans || []).filter(t => t.data >= PG_DESDE && t.data <= today() && !t.situacao && (t.status !== 'PENDING' || (contaDe[t.account_id] || {}).tipo === 'CREDIT')).sort((a, b) => a.data.localeCompare(b.data))) {
     const c = contaDe[t.account_id]; if (!c || c.ignorar || !c.conta_app) continue;
     const cartao = String(c.conta_app).startsWith('cartao:') ? c.conta_app.slice(7) : null;
     const v = E.r2(Math.abs(Number(t.valor))), saida = t.tipo === 'DEBIT';
@@ -2905,23 +2910,31 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
     /* 2. gasto lançado no app (sem vínculo): o banco diz de onde saiu */
     if (saida) {
       const cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1;
-      const ls = S.lancamentos.filter(l => !l.pluggy && l.meio !== 'caju' && l.meio !== 'fora' && !usados.has('l:' + l.id) && l.data && Math.abs(E.diffDays(l.data, t.data)) <= 3 &&
+      const ls = S.lancamentos.filter(l => (!l.pluggy || (l.pluggyPend && cartao && l.meio === 'cartao:' + cartao)) && l.meio !== 'caju' && l.meio !== 'fora' && !usados.has('l:' + l.id) && l.data && Math.abs(E.diffDays(l.data, t.data)) <= 3 &&
         (Math.abs(Number(l.valor) - v) < 0.02 || (np > 1 && Math.abs(Number(l.valor) - v * np) <= 0.05 * np)));
       if (ls.length === 1) {
         const l = ls[0]; usados.add('l:' + l.id);
         const meio = cartao ? 'cartao:' + cartao : 'conta';
-        await put('lancamentos', {...l, meio, ...(cartao && np > 1 ? { parcelas:np } : {}), ...(!cartao ? { conta:c.conta_app } : {}), pluggy:t.pluggy_id });
+        await put('lancamentos', {...l, meio, ...(cartao && np > 1 ? { parcelas:np } : {}), ...(!cartao ? { conta:c.conta_app } : {}), pluggy:t.pluggy_id, pluggyPend:t.status === 'PENDING' });
         { const k = pgChave(t.descricao); if (k && l.cat) novosAprendidos[k] = { cat:E.normCat(l.cat), desc:l.desc || '', em:t.data }; }
         await ligar(t.pluggy_id, 'l:' + l.id, 'conciliada'); continue;
       }
       if (ls.length > 1) { fila.push({ t, c, cartao, duplos: ls }); continue; }
     }
+    /* 3. o app já sabe quem é (você classificou antes): lança sozinho na mesma categoria. No cartão, a saída fica no mês da fatura. */
+    { const ap = aprendido(t.descricao);
+      if (ap && ap.cat && saida) {
+        const cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1, id = 'pg-' + String(t.pluggy_id).slice(0, 8);
+        await put('lancamentos', { id, data:t.data, desc:ap.desc || t.descricao || '', valor:E.r2(v * (cartao && np > 1 ? np : 1)), cat:ap.cat,
+          meio:cartao ? 'cartao:' + cartao : 'conta', ...(cartao && np > 1 ? { parcelas:np } : {}), ...(!cartao ? { conta:c.conta_app } : {}),
+          origem:'pluggy-auto', pluggy:t.pluggy_id, pluggyPend:t.status === 'PENDING', obs:'Lançado sozinho pelo banco (Pluggy), categoria aprendida: ' + (t.descricao || '') });
+        await ligar(t.pluggy_id, 'l:' + id, 'importada'); feitos.push('Lançado: ' + (ap.desc || t.descricao) + ' em ' + ap.cat + ' (' + fmt(v) + ')'); continue; } }
     fila.push({ t, c, cartao });
   }
   for (const [m, itens] of Object.entries(pagosNovos)) { try { await retry(() => db.collection('pagos').doc(m).set({ itens })); } catch (e) {} }
   if (Object.keys(novosAprendidos).length) { try { await retry(() => db.doc('config/geral').set({...S.config, faturasReais:fr, aprendido:{...(S.config.aprendido || {}), ...novosAprendidos}})); } catch (e) {} }
   pgFila = fila; pgVinc = vincAll; pgPronto = true; renderPgFila();
-  if (feitos.length) toast(feitos.length === 1 ? feitos[0] : plural(feitos.length, 'baixa automática', 'baixas automáticas') + ' pelo banco: ' + feitos.slice(0, 3).join(' · ') + (feitos.length > 3 ? '…' : ''));
+  if (feitos.length) toast(feitos.length === 1 ? feitos[0] : plural(feitos.length, 'movimento conciliado', 'movimentos conciliados') + ' sozinho pelo banco: ' + feitos.slice(0, 3).join(' · ') + (feitos.length > 3 ? '…' : ''));
 };
 /* o app como espelho dos bancos: o que está no app (pago ou lançado na conta) e não apareceu no banco */
 let pgVinc = new Set(), pgPronto = false;
@@ -2965,9 +2978,9 @@ function renderPgFila(){
   el.innerHTML = '<details class="panel" id="pgFilaBox"' + (store.get('oc-pgfila') === '0' ? '' : ' open') + '><summary class="panel-head" style="cursor:pointer"><h2>Conciliação com os bancos ' + (nPend ? '<span class="pill warn">' + nPend + '</span>' : '<span class="pill">✓</span>') + '</h2></summary>' + status +
     '<h3 style="margin:8px 0 2px">No banco, falta no app ' + (pgFila.length ? '(' + pgFila.length + ')' : '✓') + '</h3>' +
     (pgFila.length ? '<p class="hint">Movimentos que chegaram do banco e não batem com nada no app. Escolha a categoria para lançar, ou ignore se não for gasto da casa.</p>' : '') + '<div class="ledger">' +
-    pgFila.map((f, i) => { const t = f.t, saida = t.tipo === 'DEBIT', cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1, ap = aprendido(t.descricao);
+    pgFila.map((f, i) => { const t = f.t, saida = t.tipo === 'DEBIT', cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1, ap = aprendido(t.descricao) || (sugerePluggy(t) ? { cat:sugerePluggy(t), sug:true } : null);
       return '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto;align-items:start"><span class="d">' + dm(t.data) + '</span><span class="t"><b>' + esc(t.descricao || '') + '</b><small>' + esc(nomeConta(f)) + (np > 1 ? ' · ' + np + 'x de ' + fmt(Math.abs(Number(t.valor))) + ' (total ' + fmt(Math.abs(Number(t.valor)) * np) + '), uma por mês' : '') +
-        (ap ? ' · <b>da última vez: ' + esc(ap.desc ? ap.desc + ' (' + ap.cat + ')' : ap.cat) + '</b>' : '') +
+        (ap ? (ap.sug ? ' · <b>sugestão do banco: ' + esc(ap.cat) + '</b>' : ' · <b>da última vez: ' + esc(ap.desc ? ap.desc + ' (' + ap.cat + ')' : ap.cat) + '</b>') : '') +
         (f.duvida ? ' · pode ser: ' + f.duvida.map(e => esc(e.nome)).join(' ou ') : '') + (f.duplos ? ' · ' + f.duplos.length + ' lançamentos iguais no app' : '') + '</small>' +
         '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option' + (ap && ap.cat === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small' + (ap ? ' primary' : '') + '" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
         '<button class="btn small" type="button" data-pgign="' + i + '">' + (pgFamilia(t) ? 'Transferência entre contas' : 'Ignorar') + '</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div>' +
@@ -3006,7 +3019,7 @@ document.addEventListener('click', async ev => {
       const id = 'pg-' + id8, v = E.r2(Math.abs(Number(t.valor)) * (f.cartao && np > 1 ? np : 1)), ap = aprendido(t.descricao), k = pgChave(t.descricao);
       const desc = ap && ap.cat === cat && ap.desc ? ap.desc : (t.descricao || '');
       if (k) await retry(() => db.doc('config/geral').set({...S.config, aprendido:{...(S.config.aprendido || {}), [k]:{ cat, desc, em:t.data }}}));
-      await put('lancamentos', { id, data:t.data, desc, valor:v, cat, meio:f.cartao ? 'cartao:' + f.cartao : 'conta', ...(f.cartao && np > 1 ? { parcelas:np } : {}), ...(!f.cartao ? { conta:f.c.conta_app } : {}), origem:'pluggy', pluggy:t.pluggy_id, obs:'Do banco (Pluggy)' + (np > 1 ? ' · parcelado em ' + np + 'x' : '') });
+      await put('lancamentos', { id, data:t.data, desc, valor:v, cat, meio:f.cartao ? 'cartao:' + f.cartao : 'conta', ...(f.cartao && np > 1 ? { parcelas:np } : {}), ...(!f.cartao ? { conta:f.c.conta_app } : {}), origem:'pluggy', pluggy:t.pluggy_id, pluggyPend:t.status === 'PENDING', obs:'Do banco (Pluggy)' + (np > 1 ? ' · parcelado em ' + np + 'x' : '') });
       await pgMarca(t.pluggy_id, 'l:' + id, 'importada');
     }
     pgFila.splice(i, 1); renderPgFila();
