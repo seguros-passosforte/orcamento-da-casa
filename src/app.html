@@ -2764,6 +2764,8 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   const hoje = today(), feitos = [];
   /* faturas reais: total das faturas fechadas, no vencimento que o app usa para aquele cartão */
   const fr = {};
+  /* faturas informadas pela Ana enquanto o banco não manda a fechada; a do banco tem prioridade */
+  for (const [k, v] of Object.entries(S.config.faturasManuais || {})) if (v != null && k.split('|')[1] >= E.addDays(hoje, -40)) fr[k] = E.r2(Number(v));
   for (const f of faturas || []) {
     const c = contaDe[f.account_id]; if (!c || !c.conta_app || !String(c.conta_app).startsWith('cartao:') || f.total == null || !f.vencimento) continue;
     if (f.vencimento < E.addDays(hoje, -40)) continue;

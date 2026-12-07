@@ -177,7 +177,11 @@ async function bancos(){
     for (const c of cards) {
       const { data:fs } = await sb.from('pluggy_faturas').select('vencimento,total').eq('account_id', c.account_id).gte('vencimento', hoje).order('vencimento').limit(1);
       if (fs && fs.length && fs[0].total != null) { out[c.account_id] = { valor:Number(fs[0].total), vence:fs[0].vencimento, fechada:true }; continue; }
-      const cc = cfgCards.find(k => 'cartao:' + k.id === c.conta_app); if (!cc || !cc.fecha) continue;
+      const cc = cfgCards.find(k => 'cartao:' + k.id === c.conta_app);
+      /* fatura informada pela Ana (o banco ainda não mandou a fechada pela Pluggy) */
+      const man = Object.entries((window.ocCfg && window.ocCfg().faturasManuais) || {}).filter(([k]) => cc && k.startsWith(cc.id + '|') && k.slice(cc.id.length + 1) >= hoje).sort()[0];
+      if (man) { out[c.account_id] = { valor:Number(man[1]), vence:man[0].slice(cc.id.length + 1), fechada:true }; continue; }
+      if (!cc || !cc.fecha) continue;
       const ym = (y, m) => { const d = new Date(Date.UTC(y, m, 1)); return [d.getUTCFullYear(), d.getUTCMonth()]; };
       const diaDe = (y, m, dd) => { const ult = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return new Date(Date.UTC(y, m, Math.min(dd, ult))).toISOString().slice(0, 10); };
       const [hy, hm] = hoje.split('-').map(Number);
