@@ -1358,6 +1358,13 @@ function auditoria(){
     for (const k of new Set([t.slice(0, 7), ate.slice(0, 7)])) for (const r of E.project(S, k).rows)
       if (r.aConfirmar && ['r', 'p'].includes(r.src) && r.date >= t && r.date <= ate && r.valor !== 0 && !paidAt(r) && !ok.has('ac:' + r.key) && !vistos.has(r.key)) { vistos.add(r.key); itens.push({ tipo:'aconf', r }); } }
   /* e) quantidade comprada para o estoque que ficou em dúvida */
+  /* financeiro -> estoque (Ana, 07/12/2026): compra que veio do banco numa categoria que tem item de estoque pergunta a quantidade */
+  { const comEst = new Map(); for (const e of S.estoque) if (e.ativo !== false) { const cat = E.normCat(e.matchCategoria || e.cat || 'Farmácia'); (comEst.get(cat) || comEst.set(cat, []).get(cat)).push(e); }
+    const ligados = new Set(S.estoqueCompras.map(c => c.lancamento).filter(Boolean)), mapa = S.config.lojaEstoque || {};
+    for (const l of S.lancamentos) { if (!(l.pluggy || /^pluggy/.test(l.origem || '')) || !l.data || l.data < '2026-12-01' || ligados.has(l.id) || ok.has('eq:' + l.id)) continue;
+      const opc = comEst.get(E.normCat(l.cat)); if (!opc || !opc.length) continue;
+      const k = pgChave(l.desc || ''), sug = mapa[k] && opc.find(e => e.id === mapa[k]) ? mapa[k] : (opc.length === 1 ? opc[0].id : '');
+      itens.push({ tipo:'estqb', l, opc, sug }); } }
   for (const c of S.estoqueCompras) if (c.conferir) { const e = S.estoque.find(x => x.id === c.itemId); itens.push({ tipo:'estq', c, nome:e ? e.nome : c.itemId, un:e && e.unidade === 'kg' ? 'kg' : ((e && e.unidade) || 'unidade') + 's' }); }
   /* d) conferência com o banco */
   const cf = (c.conferencias || []).slice(-1)[0];
@@ -1366,13 +1373,17 @@ function auditoria(){
 }
 function saudeAviso(aviso){
   const { itens, cf } = auditoria();
-  const confTxt = cf ? 'Banco em ' + dm(cf.data) + ': ' + (Math.abs(cf.dif) < 0.01 ? 'bateu com o app' : 'diferença de ' + fmt(Math.abs(cf.dif))) + '.' : 'Atualize os saldos (aba Contas) para conferir o app com o banco.';
+  const confTxt = 'A conferência com o banco fica na Conciliação com os bancos, logo abaixo.'; /* a antiga (por leitura de saldo) saiu em 07/12/2026 */
   if (!itens.length) return aviso('saude', 'good', '<b>✓ Dados conferidos</b>', '<p>Nenhuma compra repetida, nada sem categoria e nenhuma conta vencida sem baixa. ' + confTxt + '</p>');
   const linha = it => {
     if (it.tipo === 'dup') return '<div class="sd"><p><b>Compra repetida?</b> ' + fmt(it.a.valor) + ' em ' + dm(it.a.data) + ' (' + esc(it.a.desc || it.a.cat) + ') e em ' + dm(it.b.data) + ' (' + esc(it.b.desc || it.b.cat) + ').</p><div class="actions"><button class="btn small" type="button" data-sdok="' + esc(it.par) + '">São compras diferentes</button><button class="btn small" type="button" data-sddel="' + esc(it.b.id) + '">É a mesma: excluir a de ' + dm(it.b.data) + '</button></div></div>';
     if (it.tipo === 'cat') return '<div class="sd"><p><b>Confirmar compra:</b> ' + fmt(it.l.valor) + ' em ' + dm(it.l.data) + ' (' + esc(it.l.desc || '') + '). Escolha a categoria:</p><div class="actions"><select data-sdcat="' + esc(it.l.id) + '">' + E.CATEGORIAS.filter(x => x !== 'Receitas' && x !== 'Cartão').map(x => '<option' + (x === E.normCat(it.l.cat) ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small primary" type="button" data-sdcatok="' + esc(it.l.id) + '">Confirmar</button></div></div>';
     if (it.tipo === 'venc') return '<div class="sd"><p><b>Venceu em ' + dm(it.r.date) + ':</b> ' + esc(it.r.nome) + ' (' + fmt(Math.abs(it.r.valor)) + '). Foi ' + (it.r.valor > 0 ? 'recebido' : 'pago') + '?</p><div class="actions"><button class="btn small primary" type="button" data-sdpay="' + esc(it.r.key) + '">Sim, dar baixa</button><button class="btn small" type="button" data-edit="' + esc(it.r.key) + '">Vai ser outro dia</button><button class="btn small" type="button" data-sdnao="' + esc(it.r.key) + '">Não vai acontecer</button></div></div>';
     if (it.tipo === 'aconf') return '<div class="sd"><p><b>Confirme o valor (' + (it.r.date === today() ? 'hoje' : dm(it.r.date)) + '):</b> ' + esc(it.r.nome) + ' está previsto em ' + fmt(Math.abs(it.r.valor)) + '. Está certo?</p><div class="actions"><button class="btn small primary" type="button" data-sdok="ac:' + esc(it.r.key) + '">Está certo</button><button class="btn small" type="button" data-edit="' + esc(it.r.key) + '">Mudar valor ou data</button><button class="btn small" type="button" data-sdnao="' + esc(it.r.key) + '">Não vai acontecer</button></div></div>';
+    if (it.tipo === 'estqb') return '<div class="sd"><p><b>Entrou no estoque?</b> ' + esc(it.l.desc || it.l.cat) + ' em ' + dm(it.l.data) + ' (' + fmt(Number(it.l.valor)) + ', ' + esc(E.normCat(it.l.cat)) + '). Quanto comprou?</p><div class="actions">' +
+      '<select data-eqitem="' + esc(it.l.id) + '" style="max-width:190px">' + (it.sug ? '' : '<option value="">Qual item…</option>') + it.opc.map(e => '<option value="' + esc(e.id) + '"' + (e.id === it.sug ? ' selected' : '') + '>' + esc(e.nome) + '</option>').join('') + '</select>' +
+      '<input type="text" inputmode="decimal" data-eqq="' + esc(it.l.id) + '" placeholder="qtd" style="width:70px;text-align:right"> <span class="hint" data-equn="' + esc(it.l.id) + '">' + esc(((it.opc.find(e => e.id === it.sug) || {}).unidade) || '') + '</span>' +
+      '<button class="btn small primary" type="button" data-eqok="' + esc(it.l.id) + '">Lançar no estoque</button><button class="btn small" type="button" data-sdok="eq:' + esc(it.l.id) + '">Não é de estoque</button></div></div>';
     if (it.tipo === 'estq') return '<div class="sd"><p><b>Quantidade comprada:</b> ' + esc(it.nome) + ' em ' + dm(it.c.data) + ' (' + fmt(it.c.valor) + '). A nota não dizia quantas vêm no pacote. Quantas foram?</p><div class="actions"><input type="text" inputmode="decimal" data-sdq="' + esc(it.c.id) + '" value="' + String(it.c.unidades).replace('.', ',') + '" style="width:80px;text-align:right"> <span class="hint">' + esc(it.un) + '</span><button class="btn small primary" type="button" data-sdqok="' + esc(it.c.id) + '">Confirmar</button></div></div>';
     if (it.tipo === 'conf') return '<div class="sd"><p><b>O banco não bateu com o app:</b> em ' + dm(it.cf.data) + ' o app previa ' + fmt(it.cf.previsto) + ' e o banco tinha ' + fmt(it.cf.real) + ' (' + (it.cf.dif < 0 ? 'falta lançar uma saída de cerca de ' : 'falta lançar uma entrada de cerca de ') + fmt(Math.abs(it.cf.dif)) + ', ou uma conta prevista não saiu).</p><div class="actions"><button class="btn small" type="button" data-sdok="conf:' + esc(it.cf.em) + '">Já conferi</button></div></div>';
     return '';
@@ -1456,7 +1467,13 @@ function abrirBaixa(key){
 }
 async function auditOk(k){ try { await retry(() => db.doc('config/geral').set({...S.config, auditOk:[...new Set([...(S.config.auditOk || []), ...[].concat(k)])].slice(-200)})); } catch (x) { toast(errMsg(x)); } }
 document.addEventListener('click', async ev => {
-  const b = ev.target.closest('[data-sdok],[data-sddel],[data-sdcatok],[data-sdpay],[data-sdqok],[data-sdnao]'); if (!b) return;
+  const b = ev.target.closest('[data-sdok],[data-sddel],[data-sdcatok],[data-sdpay],[data-sdqok],[data-sdnao],[data-eqok]'); if (!b) return;
+  if (b.dataset.eqok) { const id = b.dataset.eqok, l = S.lancamentos.find(x => x.id === id); if (!l) return;
+    const item = (document.querySelector('[data-eqitem="' + CSS.escape(id) + '"]') || {}).value, q = parseBR((document.querySelector('[data-eqq="' + CSS.escape(id) + '"]') || {}).value || '');
+    if (!item) { toast('Escolha o item do estoque.'); return; } if (!(q > 0)) { toast('Informe a quantidade.'); return; }
+    try { await put('estoqueCompras', { id:'c-' + id, itemId:item, data:l.data, unidades:q, valor:Number(l.valor), lancamento:l.id, obs:'Do banco: ' + (l.desc || '') + ' (quantidade informada pela Ana)' });
+      const k = pgChave(l.desc || ''); if (k) await retry(() => db.doc('config/geral').set({...S.config, lojaEstoque:{...(S.config.lojaEstoque || {}), [k]:item}}));
+      toast('Lançado no estoque.'); } catch (x) { toast(errMsg(x)); } return; }
   /* previsão que não vai acontecer: zera só este mês (nada é apagado) */
   if (b.dataset.sdnao) return armThen(b, 'Tirar da previsão?', async () => { const k = b.dataset.sdnao, [src, id, mk] = k.split(':'), hojeTxt = ' | ' + dm(today()) + ': tirada da previsão pela Ana (não vai acontecer)';
     try {
@@ -3317,6 +3334,7 @@ function renderPgFila(){
     '</details>';
   $('#pgFilaBox').addEventListener('toggle', ev => store.set('oc-pgfila', ev.target.open ? '1' : '0'));
 }
+document.addEventListener('change', ev => { const sel = ev.target.closest('[data-eqitem]'); if (!sel) return; const e = S.estoque.find(x => x.id === sel.value), sp = document.querySelector('[data-equn="' + CSS.escape(sel.dataset.eqitem) + '"]'); if (sp) sp.textContent = (e && e.unidade) || ''; });
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-cbfora],[data-cbnao]'); if (!b) return;
   if (b.dataset.cbfora) { const k = b.dataset.cbfora;
