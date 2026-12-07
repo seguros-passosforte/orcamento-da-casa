@@ -445,7 +445,13 @@ async function bancos(){
     const fat = await proximasFaturas((contas || []).filter(c => c.tipo === 'CREDIT' && !c.ignorar));
     const its = itens || [], cs = (contas || []).filter(c => !c.ignorar);
     const ult = its.map(i => i.atualizado_em).filter(Boolean).sort().pop();
+    /* total das próximas faturas de todos os cartões (a mesma que aparece em cada cartão) */
+    const totFat = Math.round(Object.values(fat).reduce((a, f) => a + Number(f.valor || 0), 0) * 100) / 100;
     const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + Number(c.saldo || 0), 0);
+    /* para a conciliação do app: até quando o banco mandou dados e o saldo de cada conta ligada */
+    { const ate = its.map(i => i.atualizado_em).filter(Boolean).sort()[0];
+      window.ocBancoInfo = { ate: ate ? new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(ate)) : null, quando: ate,
+        saldos: Object.fromEntries(cs.filter(c => c.tipo === 'BANK' && c.conta_app).map(c => [c.conta_app, Number(c.saldo || 0)])) }; }
     const linhas = its.map(i => {
       const cc = cs.filter(c => c.item_id === i.item_id);
       return '<div style="padding:6px 0;border-top:1px solid var(--rule)"><b>' + i.banco + ' ' + (i.titular || '') + '</b>' +
@@ -457,7 +463,7 @@ async function bancos(){
             : '<span class="num ' + (Number(c.saldo) >= 0 ? 'pos' : 'neg') + '">' + brl(c.saldo) + '</span>') + '</div>').join('') + '</div>';
     }).join('');
     box.innerHTML = '<summary style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Bancos</b>' +
-      '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · ' + quando(ult) + '</span></summary>' +
+      '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · faturas <span class="num neg">' + brl(totFat) + '</span> · ' + quando(ult) + '</span></summary>' +
       (linhas || '<p class="hint">Nenhum banco conectado.</p>') +
       '<p class="hint" style="margin-top:6px">Os bancos mandam os dados 1 vez por dia, por volta das 16h45 (última: ' + quando(ult) + '). O que você gastou depois disso aparece na próxima. ' + status + '</p>';
     box.open = aberto || box.open;
@@ -501,7 +507,7 @@ async function bancos(){
     for (let i = 0; i < 20 && !(window.ocPluggyAplicar && window.ocCfg && window.ocCfg().cartoes); i++) await new Promise(r => setTimeout(r, 1000));
     if (!window.ocPluggyAplicar) return;
     const [{ data:trans }, { data:contas }, { data:faturas }, { data:vincs }] = await Promise.all([
-      sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,tipo,status,metadata,vinculo,situacao').gte('data', '2026-12-01').is('situacao', null).limit(2000),
+      sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,tipo,status,metadata,vinculo,situacao').gte('data', '2026-12-01').or('situacao.is.null,situacao.eq.ignorada').limit(3000),
       sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar'),
       sb.from('pluggy_faturas').select('account_id,vencimento,total'),
     sb.from('pluggy_transacoes').select('vinculo').gte('data', '2026-11-01').not('vinculo', 'is', null).limit(5000)]);
@@ -1153,6 +1159,7 @@ function render(){
   const c = S.config;
   $('#anchor').textContent = c.saldoData ? 'Saldo de partida: ' + fmt(c.saldoInicial) + ' em ' + dm(c.saldoData) + '/' + c.saldoData.slice(0, 4) : 'Informe o saldo das contas para começar';
   renderSaldoNow();
+  try { renderPgFila(); } catch (e) {}
   S.hoje = today();
   const p = E.project(S, month);
   const fr = realDoMes(month); const t = E.totals((fr || mesInteiro(month)).rows.filter(r => !foraRes(r)));
@@ -1344,7 +1351,7 @@ function auditoria(){
   for (const c of S.estoqueCompras) if (c.conferir) { const e = S.estoque.find(x => x.id === c.itemId); itens.push({ tipo:'estq', c, nome:e ? e.nome : c.itemId, un:e && e.unidade === 'kg' ? 'kg' : ((e && e.unidade) || 'unidade') + 's' }); }
   /* d) conferência com o banco */
   const cf = (c.conferencias || []).slice(-1)[0];
-  if (cf && Math.abs(cf.dif) >= 0.01 && !ok.has('conf:' + cf.em)) itens.push({ tipo:'conf', cf });
+  /* a diferença com o banco agora aparece ao vivo na Conciliação com os bancos (aba Mês), com a lista do que falta */
   return { itens, cf };
 }
 function saudeAviso(aviso){
@@ -3070,7 +3077,15 @@ const PG_DESDE = '2026-12-01';
 let pgFila = [];
 const pgSb = () => window.ocSupabase;
 const pgMarca = async (id, vinculo, situacao) => { try { await pgSb().from('pluggy_transacoes').update({ vinculo, situacao }).eq('pluggy_id', id); } catch (e) {} };
-const pgIgnorar = t => /grunheidt|ana paula|noemi rute|noemi r\b|transfer[eê]ncia entre contas|mesma titularidade|reserva|cofrinho|caixinha|aplica[çc][ãa]o|resgate|rendimento|investimento|cdb|tesouro/i.test(t.descricao || '');
+/* espelho dos bancos (Ana, 07/12/2026):
+   - transferência entre contas da Ana e da Noemi não vira lançamento, só mexe no saldo de cada conta. Só é tratada como interna
+     quando a outra ponta aparece numa conta ligada (mesmo valor, sinal contrário, até 2 dias); se o dinheiro veio de fora
+     (ex.: Mercantil da Noemi, que não está ligado), segue a conciliação normal (pode ser a aposentadoria chegando)
+   - reserva, cofrinho, aplicação e resgate: só importa o saldo final, não vira lançamento
+   - rendimentos de conta viram receita "Rendimentos" */
+const pgFamilia = t => /grunheidt|ana paula|noemi rute|noemi r\b|transfer[eê]ncia entre contas|mesma titularidade/i.test(t.descricao || '');
+const pgReserva = t => /reserva|cofrinho|caixinha|aplica[çc][ãa]o(?! autom)|resgate|investimento|cdb|tesouro/i.test(t.descricao || '') && !pgRendimento(t);
+const pgRendimento = t => /rendimento|remunera[çc][ãa]o/i.test(t.descricao || '');
 const pgFatura = t => /fatura|pag(amento|to)?\.? ?(de )?cart[ãa]o|pgto cart|pag fat/i.test(t.descricao || '');
 /* quem é quem: o app aprende com cada classificação (fila "Lançar" ou gasto lançado que bateu com o banco) e sugere da próxima vez */
 const pgChave = d => E.normName(d).replace(/\|/g, ' ').replace(/^(pix (enviado|recebido)|pagamento (com pix|efetuado)|transferencia (recebida|enviada)|ted (recebida|enviada)|compra( no debito)?)\s*/, '').replace(/[0-9*#.\/-]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ');
@@ -3097,18 +3112,28 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   const usados = new Set(), pagosNovos = {};
   const marcaPago = (m, k, d) => { (pagosNovos[m] = pagosNovos[m] || {...(S.pagos[m] || {})})[k] = d; };
   const pagoJa = k => isPaid(k) || Object.values(pagosNovos).some(x => x[k]);
-  const novosAprendidos = {};
+  const novosAprendidos = {}, vincAll = new Set((vinculados || []).flatMap(x => String(x || '').split('+')));
+  const ligar = (id, vin, sit) => { if (vin) String(vin).split('+').forEach(k => vincAll.add(k)); return pgMarca(id, vin, sit); };
   const fila = [], vinc = new Set((vinculados || []).flatMap(x => String(x || '').split('+')));
   for (const t of (trans || []).filter(t => t.data >= PG_DESDE && !t.situacao && t.status !== 'PENDING').sort((a, b) => a.data.localeCompare(b.data))) {
     const c = contaDe[t.account_id]; if (!c || c.ignorar || !c.conta_app) continue;
     const cartao = String(c.conta_app).startsWith('cartao:') ? c.conta_app.slice(7) : null;
     const v = E.r2(Math.abs(Number(t.valor))), saida = t.tipo === 'DEBIT';
     if (!v) continue;
-    if (pgIgnorar(t)) { await pgMarca(t.pluggy_id, null, 'ignorada'); continue; }
+    if (!cartao && pgRendimento(t) && !saida) {
+      const id = 'pg-' + String(t.pluggy_id).slice(0, 8), nomeC = CONTA_NOME[c.conta_app] || c.conta_app;
+      await put('pontuais', { id, tipo:'receita', nome:'Rendimentos (' + nomeC + ')', valor:v, data:t.data, competencia:t.data.slice(0, 7), grupo:'Receitas', conta:c.conta_app, obs:'Rendimento da conta, lançado pelo banco (Pluggy): ' + (t.descricao || '') });
+      marcaPago(t.data.slice(0, 7), 'p:' + id, t.data); await ligar(t.pluggy_id, 'p:' + id, 'importada'); continue; }
+    if (!cartao && pgReserva(t)) { await ligar(t.pluggy_id, null, 'ignorada'); continue; }
+    if (!cartao && pgFamilia(t)) {
+      const par = (trans || []).find(o => o !== t && o.account_id !== t.account_id && (contaDe[o.account_id] || {}).tipo === 'BANK' && (contaDe[o.account_id] || {}).conta_app &&
+        Math.abs(Math.abs(Number(o.valor)) - v) < 0.01 && Math.sign(Number(o.valor)) !== Math.sign(Number(t.valor)) && Math.abs(E.diffDays(o.data, t.data)) <= 2);
+      if (par) { await ligar(t.pluggy_id, null, 'ignorada'); continue; }
+    }
     if (cartao) {
-      if (!saida) { await pgMarca(t.pluggy_id, null, 'ignorada'); continue; } /* pagamento recebido / estorno no cartão */
+      if (!saida) { await ligar(t.pluggy_id, null, 'ignorada'); continue; } /* pagamento recebido / estorno no cartão */
       const cm = (t.metadata && t.metadata.cartao) || {};
-      if (Number(cm.installmentNumber) > 1) { await pgMarca(t.pluggy_id, null, 'parcela'); continue; } /* parcela de compra já registrada */
+      if (Number(cm.installmentNumber) > 1) { await ligar(t.pluggy_id, null, 'parcela'); continue; } /* parcela de compra já registrada */
     } else if (saida && pgFatura(t)) {
       /* pagamento de fatura: cartão do mesmo banco (ou citado na descrição), vencimento mais perto (±10 dias) */
       const banco = /nubank|nu pag/i.test(t.descricao) ? 'nubank' : /mercado ?pago/i.test(t.descricao) ? 'mercadopago' : /ita[uú]/i.test(t.descricao) ? 'itau' : /inter\b/i.test(t.descricao) ? 'inter' : c.conta_app.split('-')[0];
@@ -3117,7 +3142,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
       for (const cc of cands) for (const m of [E.addMonth(t.data.slice(0, 7), -1), t.data.slice(0, 7), E.addMonth(t.data.slice(0, 7), 1)]) {
         const venc = m + '-' + String(Math.min(Number(cc.vence) || 7, E.daysIn(m))).padStart(2, '0'), dist = Math.abs(E.diffDays(venc, t.data));
         if (dist <= 10 && (!best || dist < best.dist)) best = { cc, venc, dist }; }
-      if (best) { const k = 'f:' + best.cc.id + ':' + best.venc; if (!pagoJa(k)) { marcaPago(best.venc.slice(0, 7), k, t.data); feitos.push('Fatura ' + best.cc.nome.replace(/^Cartão /, '') + ' paga em ' + dm(t.data)); } await pgMarca(t.pluggy_id, k, 'fatura'); continue; }
+      if (best) { const k = 'f:' + best.cc.id + ':' + best.venc; if (!pagoJa(k)) { marcaPago(best.venc.slice(0, 7), k, t.data); feitos.push('Fatura ' + best.cc.nome.replace(/^Cartão /, '') + ' paga em ' + dm(t.data)); } await ligar(t.pluggy_id, k, 'fatura'); continue; }
     }
     /* 0. já baixada à mão pela Ana (mesmo valor, até 3 dias de diferença): só liga, não mexe em nada.
           Também reconhece um Pix que pagou duas ou três contas baixadas no mesmo dia (ex.: adiantamento + salário). */
@@ -3136,7 +3161,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
           if (Math.abs(dia[i].v + dia[j].v - v) < 0.02) achou = [dia[i], dia[j]];
           for (let k = j + 1; k < dia.length && !achou; k++) if (Math.abs(dia[i].v + dia[j].v + dia[k].v - v) < 0.02) achou = [dia[i], dia[j], dia[k]]; }
       }
-      if (achou && achou.length) { achou.forEach(x => usados.add(x.e.key)); await pgMarca(t.pluggy_id, achou.map(x => x.e.key).join('+'), 'baixa'); continue; }
+      if (achou && achou.length) { achou.forEach(x => usados.add(x.e.key)); await ligar(t.pluggy_id, achou.map(x => x.e.key).join('+'), 'baixa'); continue; }
     }
     /* 1. baixa de conta prevista (só conta corrente).
           Se você já lançou esse gasto (mesmo valor, até 3 dias), ele é ligado ao lançamento no passo 2, não vira baixa de outra conta.
@@ -3163,7 +3188,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
           else if (e.src === 'p') { const d = S.pontuais.find(x => x.id === e.id); if (d) await put('pontuais', {...d, valor:v, planejado:v, obs:(d.obs ? d.obs + '. ' : '') + nota}); }
         }
         feitos.push((saida ? 'Pago: ' : 'Recebido: ') + e.nome + ' (' + fmt(v) + ', ' + dm(t.data) + ')');
-        await pgMarca(t.pluggy_id, e.key, 'baixa'); continue;
+        await ligar(t.pluggy_id, e.key, 'baixa'); continue;
       }
       if (cands.length > 1) { fila.push({ t, c, cartao, duvida: cands.slice(0, 3).map(x => x.e) }); continue; }
     }
@@ -3177,7 +3202,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
         const meio = cartao ? 'cartao:' + cartao : 'conta';
         await put('lancamentos', {...l, meio, ...(cartao && np > 1 ? { parcelas:np } : {}), ...(!cartao ? { conta:c.conta_app } : {}), pluggy:t.pluggy_id });
         { const k = pgChave(t.descricao); if (k && l.cat) novosAprendidos[k] = { cat:E.normCat(l.cat), desc:l.desc || '', em:t.data }; }
-        await pgMarca(t.pluggy_id, 'l:' + l.id, 'conciliada'); continue;
+        await ligar(t.pluggy_id, 'l:' + l.id, 'conciliada'); continue;
       }
       if (ls.length > 1) { fila.push({ t, c, cartao, duplos: ls }); continue; }
     }
@@ -3185,24 +3210,77 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   }
   for (const [m, itens] of Object.entries(pagosNovos)) { try { await retry(() => db.collection('pagos').doc(m).set({ itens })); } catch (e) {} }
   if (Object.keys(novosAprendidos).length) { try { await retry(() => db.doc('config/geral').set({...S.config, faturasReais:fr, aprendido:{...(S.config.aprendido || {}), ...novosAprendidos}})); } catch (e) {} }
-  pgFila = fila; renderPgFila();
+  pgFila = fila; pgVinc = vincAll; pgPronto = true; renderPgFila();
   if (feitos.length) toast(feitos.length === 1 ? feitos[0] : plural(feitos.length, 'baixa automática', 'baixas automáticas') + ' pelo banco: ' + feitos.slice(0, 3).join(' · ') + (feitos.length > 3 ? '…' : ''));
 };
+/* o app como espelho dos bancos: o que está no app (pago ou lançado na conta) e não apareceu no banco */
+let pgVinc = new Set(), pgPronto = false;
+const CONTA_FORA = /ita[uú]|mercantil|caju|dinheiro|esp[eé]cie|daniel/i;
+function faltaNoBanco(){
+  const bi = window.ocBancoInfo || {}, ate = bi.ate; if (!pgPronto || !ate || !S.config) return [];
+  const ok = new Set(S.config.auditOk || []), out = [], ehData = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const dentro = d => d >= PG_DESDE && d < ate; /* o dia do último dado do banco fica para amanhã (o banco manda só até ~16h45) */
+  for (let m = PG_DESDE.slice(0, 7); m <= ate.slice(0, 7); m = E.addMonth(m, 1)) {
+    for (const e of E.eventsOfMonth(S, m)) {
+      if (!['r', 'p', 'q'].includes(e.src) || !e.valor || e.foraCaixa) continue;
+      const d = (S.pagos[m] || {})[e.key]; if (!ehData(d) || !dentro(d) || pgVinc.has(e.key) || ok.has('cb:' + e.key)) continue;
+      const doc = (e.src === 'r' ? S.recorrentes : e.src === 'p' ? S.pontuais : S.periodicas).find(x => x.id === e.id) || {};
+      if (CONTA_FORA.test(String(e.conta || doc.conta || '')) || (e.src === 'r' && doc.caju)) continue;
+      out.push({ tipo:'ev', key:e.key, data:d, nome:e.nome, valor:e.valor });
+    }
+    for (const [k, d] of Object.entries(S.pagos[m] || {})) if (k.startsWith('f:') && ehData(d) && dentro(d) && !pgVinc.has(k) && !ok.has('cb:' + k)) {
+      const [, cid, venc] = k.split(':'); out.push({ tipo:'fat', key:k, data:d, nome:'Pagamento da fatura ' + ((E.cartoes(S).find(c => c.id === cid) || {}).nome || cid) + ' (vence ' + dm(venc) + ')', valor:null }); }
+  }
+  for (const l of S.lancamentos) {
+    if (!(Number(l.valor) > 0) || !l.data || !dentro(l.data) || l.pluggy || (l.meio && l.meio !== 'conta') || /^cart[ãa]o /i.test(l.obs || '') || /* parcela de cartão guardada como gasto: sai na fatura, não na conta */ pgVinc.has('l:' + l.id) || ok.has('cb:l:' + l.id) || CONTA_FORA.test(String(l.conta || ''))) continue;
+    out.push({ tipo:'l', key:'l:' + l.id, data:l.data, nome:l.desc || l.cat || 'Gasto', valor:-Number(l.valor) });
+  }
+  return out.sort((a, b) => a.data.localeCompare(b.data));
+}
 function renderPgFila(){
   const el = $('#pgFila'); if (!el) return;
-  if (!pgFila.length) { el.innerHTML = ''; return; }
+  const falta = faltaNoBanco(), bi = window.ocBancoInfo || {};
+  /* saldo: bancos ligados + contas que você informa à mão (ex.: Itaú) x o que o app calcula para a mesma data */
+  let status = '';
+  if (bi.ate && bi.saldos && S.config && S.config.saldoData && bi.ate >= S.config.saldoData) {
+    const manuais = Object.entries(S.config.saldosContas || {}).filter(([k]) => !(k in bi.saldos)).reduce((x, [, v]) => x + (Number(v.saldo) || 0), 0);
+    const banco = E.r2(Object.values(bi.saldos).reduce((x, v) => x + v, 0) + manuais), app = saldoPrevistoEm(bi.ate), dif = app == null ? null : E.r2(banco - app);
+    status = '<div class="kv"><span>Bancos (' + dm(bi.ate) + ')</span><span class="num">' + fmt(banco) + '</span></div><div class="kv"><span>App na mesma data</span><span class="num">' + (app == null ? '—' : fmt(app)) + '</span></div>' +
+      (dif == null ? '' : Math.abs(dif) < 0.01 ? '<p class="hint pos" style="margin:2px 0 6px"><b>✓ O app é o espelho dos bancos.</b></p>' : '<p class="hint" style="margin:2px 0 6px;color:var(--warn)"><b>Diferença de ' + fmt(Math.abs(dif)) + '</b> (o banco tem ' + (dif < 0 ? 'menos' : 'mais') + '). As listas abaixo mostram de onde ela vem.</p>');
+  }
+  if (!pgFila.length && !falta.length && !status) { el.innerHTML = ''; return; }
   const nomeConta = c => (c.cartao ? 'Cartão ' : '') + (CONTA_NOME[c.c.conta_app] || CONTA_NOME[c.cartao] || (E.cartoes(S).find(x => x.id === c.cartao) || {}).nome || c.c.conta_app);
   const cats = E.CATEGORIAS.filter(x => x !== 'Receitas' && x !== 'Empréstimos');
-  el.innerHTML = '<details class="panel" id="pgFilaBox"' + (store.get('oc-pgfila') === '0' ? '' : ' open') + '><summary class="panel-head" style="cursor:pointer"><h2>Do banco, a classificar <span class="pill warn">' + pgFila.length + '</span></h2></summary>' +
-    '<p class="hint">Movimentos que chegaram do banco e não batem com nada no app. Escolha a categoria para lançar, ou ignore se não for gasto da casa.</p><div class="ledger">' +
+  const nPend = pgFila.length + falta.length;
+  el.innerHTML = '<details class="panel" id="pgFilaBox"' + (store.get('oc-pgfila') === '0' ? '' : ' open') + '><summary class="panel-head" style="cursor:pointer"><h2>Conciliação com os bancos ' + (nPend ? '<span class="pill warn">' + nPend + '</span>' : '<span class="pill">✓</span>') + '</h2></summary>' + status +
+    '<h3 style="margin:8px 0 2px">No banco, falta no app ' + (pgFila.length ? '(' + pgFila.length + ')' : '✓') + '</h3>' +
+    (pgFila.length ? '<p class="hint">Movimentos que chegaram do banco e não batem com nada no app. Escolha a categoria para lançar, ou ignore se não for gasto da casa.</p>' : '') + '<div class="ledger">' +
     pgFila.map((f, i) => { const t = f.t, saida = t.tipo === 'DEBIT', cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1, ap = aprendido(t.descricao);
       return '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto;align-items:start"><span class="d">' + dm(t.data) + '</span><span class="t"><b>' + esc(t.descricao || '') + '</b><small>' + esc(nomeConta(f)) + (np > 1 ? ' · ' + np + 'x de ' + fmt(Math.abs(Number(t.valor))) + ' (total ' + fmt(Math.abs(Number(t.valor)) * np) + '), uma por mês' : '') +
         (ap ? ' · <b>da última vez: ' + esc(ap.desc ? ap.desc + ' (' + ap.cat + ')' : ap.cat) + '</b>' : '') +
         (f.duvida ? ' · pode ser: ' + f.duvida.map(e => esc(e.nome)).join(' ou ') : '') + (f.duplos ? ' · ' + f.duplos.length + ' lançamentos iguais no app' : '') + '</small>' +
         '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option' + (ap && ap.cat === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small' + (ap ? ' primary' : '') + '" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
-        '<button class="btn small" type="button" data-pgign="' + i + '">Ignorar</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div></details>';
+        '<button class="btn small" type="button" data-pgign="' + i + '">' + (pgFamilia(t) ? 'Transferência entre contas' : 'Ignorar') + '</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div>' +
+    '<h3 style="margin:10px 0 2px">No app, falta no banco ' + (falta.length ? '(' + falta.length + ')' : '✓') + '</h3>' +
+    (falta.length ? '<p class="hint">Está no app como pago ou gasto na conta, mas o banco não mostra. Se foi em outra data ou outro valor, toque no item para corrigir.</p><div class="ledger">' +
+      falta.map(f => '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto;align-items:start"><span class="d">' + dm(f.data) + '</span><span class="t"><b>' + esc(f.nome) + '</b>' +
+        '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><button class="btn small" type="button" data-cbfora="' + esc(f.key) + '">Foi pelo Itaú ou outra conta</button><button class="btn small" type="button" data-cbnao="' + esc(f.key) + '">Não aconteceu</button>' +
+        (f.tipo === 'ev' ? '<button class="btn small" type="button" data-edit="' + esc(f.key) + '">Corrigir</button>' : '') + '</span></span><span class="a ' + (f.valor == null ? '' : f.valor > 0 ? 'pos' : 'neg') + '">' + (f.valor == null ? '' : (f.valor > 0 ? '+' : '-') + fmt(Math.abs(f.valor))) + '</span></div>').join('') + '</div>' : '') +
+    '</details>';
   $('#pgFilaBox').addEventListener('toggle', ev => store.set('oc-pgfila', ev.target.open ? '1' : '0'));
 }
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-cbfora],[data-cbnao]'); if (!b) return;
+  if (b.dataset.cbfora) { const k = b.dataset.cbfora;
+    try { if (k.startsWith('l:')) { const l = S.lancamentos.find(x => x.id === k.slice(2)); if (l) await put('lancamentos', {...l, conta:'itau-ana', obs:(l.obs ? l.obs + ' · ' : '') + 'saiu de conta não ligada ao app (Ana, ' + dm(today()) + ')'}); }
+      else await auditOk('cb:' + k);
+      toast('Anotado: saiu de outra conta.'); renderPgFila(); } catch (x) { toast(errMsg(x)); } return; }
+  const k = b.dataset.cbnao;
+  return armThen(b, k.startsWith('l:') ? 'Excluir o gasto?' : 'Desfazer a baixa?', async () => {
+    try { if (k.startsWith('l:')) { await del('lancamentos', k.slice(2)); toast('Gasto excluído.'); }
+      else { const m = Object.keys(S.pagos).find(mm => (S.pagos[mm] || {})[k]); if (m) { const itens = {...S.pagos[m]}; delete itens[k]; await retry(() => db.collection('pagos').doc(m).set({ itens })); } toast('Baixa desfeita: volta a ficar prevista.'); }
+      renderPgFila(); } catch (x) { toast(errMsg(x)); } });
+});
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-pglanca],[data-pgign],[data-pgent]'); if (!b) return;
   const i = Number(b.dataset.pglanca ?? b.dataset.pgign ?? b.dataset.pgent), f = pgFila[i]; if (!f) return;

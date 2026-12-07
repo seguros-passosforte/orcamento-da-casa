@@ -152,7 +152,13 @@ async function bancos(){
     const fat = await proximasFaturas((contas || []).filter(c => c.tipo === 'CREDIT' && !c.ignorar));
     const its = itens || [], cs = (contas || []).filter(c => !c.ignorar);
     const ult = its.map(i => i.atualizado_em).filter(Boolean).sort().pop();
+    /* total das próximas faturas de todos os cartões (a mesma que aparece em cada cartão) */
+    const totFat = Math.round(Object.values(fat).reduce((a, f) => a + Number(f.valor || 0), 0) * 100) / 100;
     const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + Number(c.saldo || 0), 0);
+    /* para a conciliação do app: até quando o banco mandou dados e o saldo de cada conta ligada */
+    { const ate = its.map(i => i.atualizado_em).filter(Boolean).sort()[0];
+      window.ocBancoInfo = { ate: ate ? new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(ate)) : null, quando: ate,
+        saldos: Object.fromEntries(cs.filter(c => c.tipo === 'BANK' && c.conta_app).map(c => [c.conta_app, Number(c.saldo || 0)])) }; }
     const linhas = its.map(i => {
       const cc = cs.filter(c => c.item_id === i.item_id);
       return '<div style="padding:6px 0;border-top:1px solid var(--rule)"><b>' + i.banco + ' ' + (i.titular || '') + '</b>' +
@@ -164,7 +170,7 @@ async function bancos(){
             : '<span class="num ' + (Number(c.saldo) >= 0 ? 'pos' : 'neg') + '">' + brl(c.saldo) + '</span>') + '</div>').join('') + '</div>';
     }).join('');
     box.innerHTML = '<summary style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Bancos</b>' +
-      '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · ' + quando(ult) + '</span></summary>' +
+      '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · faturas <span class="num neg">' + brl(totFat) + '</span> · ' + quando(ult) + '</span></summary>' +
       (linhas || '<p class="hint">Nenhum banco conectado.</p>') +
       '<p class="hint" style="margin-top:6px">Os bancos mandam os dados 1 vez por dia, por volta das 16h45 (última: ' + quando(ult) + '). O que você gastou depois disso aparece na próxima. ' + status + '</p>';
     box.open = aberto || box.open;
@@ -208,7 +214,7 @@ async function bancos(){
     for (let i = 0; i < 20 && !(window.ocPluggyAplicar && window.ocCfg && window.ocCfg().cartoes); i++) await new Promise(r => setTimeout(r, 1000));
     if (!window.ocPluggyAplicar) return;
     const [{ data:trans }, { data:contas }, { data:faturas }, { data:vincs }] = await Promise.all([
-      sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,tipo,status,metadata,vinculo,situacao').gte('data', '2026-12-01').is('situacao', null).limit(2000),
+      sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,tipo,status,metadata,vinculo,situacao').gte('data', '2026-12-01').or('situacao.is.null,situacao.eq.ignorada').limit(3000),
       sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar'),
       sb.from('pluggy_faturas').select('account_id,vencimento,total'),
     sb.from('pluggy_transacoes').select('vinculo').gte('data', '2026-11-01').not('vinculo', 'is', null).limit(5000)]);
