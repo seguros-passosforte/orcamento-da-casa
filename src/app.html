@@ -2826,9 +2826,10 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
       await put('pontuais', { id, tipo:'receita', nome:'Rendimentos (' + nomeC + ')', valor:v, data:t.data, competencia:t.data.slice(0, 7), grupo:'Receitas', conta:c.conta_app, obs:'Rendimento da conta, lançado pelo banco (Pluggy): ' + (t.descricao || '') });
       marcaPago(t.data.slice(0, 7), 'p:' + id, t.data); await ligar(t.pluggy_id, 'p:' + id, 'importada'); continue; }
     if (!cartao && pgReserva(t)) { await ligar(t.pluggy_id, null, 'ignorada'); continue; }
-    if (!cartao && pgFamilia(t)) {
+    if (!cartao) {
+      /* transferência entre contas: uma das pontas tem o nome da Ana ou da Noemi e a outra ponta aparece numa conta ligada */
       const par = (trans || []).find(o => o !== t && o.account_id !== t.account_id && (contaDe[o.account_id] || {}).tipo === 'BANK' && (contaDe[o.account_id] || {}).conta_app &&
-        Math.abs(Math.abs(Number(o.valor)) - v) < 0.01 && Math.sign(Number(o.valor)) !== Math.sign(Number(t.valor)) && Math.abs(E.diffDays(o.data, t.data)) <= 2);
+        Math.abs(Math.abs(Number(o.valor)) - v) < 0.01 && Math.sign(Number(o.valor)) !== Math.sign(Number(t.valor)) && Math.abs(E.diffDays(o.data, t.data)) <= 2 && (pgFamilia(t) || pgFamilia(o)));
       if (par) { await ligar(t.pluggy_id, null, 'ignorada'); continue; }
     }
     if (cartao) {
