@@ -29,11 +29,11 @@ Deno.serve(async (req) => {
     const casa = mem[0].casa_id;
     const body = await req.json().catch(() => ({}));
 
-    // 2. no máximo a cada 4 horas (a Pluggy atualiza os bancos 1 vez por dia)
+    // 2. no máximo a cada 1 hora (o Meu Pluggy atualiza os bancos 1 vez por dia, por volta das 16h45)
     if (!body.force) {
       const { data: ult } = await db.from('pluggy_sync_log').select('terminado_em,status').eq('casa_id', casa).eq('tipo', 'sync')
         .not('status', 'is', null).order('iniciado_em', { ascending: false }).limit(1);
-      if (ult?.length && ult[0].terminado_em && Date.now() - new Date(ult[0].terminado_em).getTime() < 4 * 3600e3)
+      if (ult?.length && ult[0].terminado_em && Date.now() - new Date(ult[0].terminado_em).getTime() < 3600e3)
         return json({ pulou: true, ultima: ult[0].terminado_em });
     }
 

@@ -459,9 +459,9 @@ async function bancos(){
     box.innerHTML = '<summary style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Bancos</b>' +
       '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · ' + quando(ult) + '</span></summary>' +
       (linhas || '<p class="hint">Nenhum banco conectado.</p>') +
-      '<p class="hint" style="margin-top:6px">' + status + ' <button type="button" class="btn small" id="ocSync">Atualizar agora</button></p>';
+      '<p class="hint" style="margin-top:6px">Os bancos mandam os dados 1 vez por dia, por volta das 16h45 (última: ' + quando(ult) + '). O que você gastou depois disso aparece na próxima. ' + status + ' <button type="button" class="btn small" id="ocSync">Atualizar agora</button></p>';
     box.open = aberto || box.open;
-    document.getElementById('ocSync').onclick = ev => { ev.preventDefault(); sincroniza(true, true); };
+    document.getElementById('ocSync').onclick = ev => { ev.preventDefault(); sincroniza(true); };  /* o Meu Pluggy não deixa pedir atualização ao banco (MEU_PLUGGY_ITEM_UPDATE_NOT_ALLOWED) */
   };
   /* próxima fatura de cada cartão: a fechada que ainda vai vencer; senão a aberta (compras desde o último fechamento) */
   const proximasFaturas = async cards => {
