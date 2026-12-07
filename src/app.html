@@ -2758,6 +2758,9 @@ const pgSb = () => window.ocSupabase;
 const pgMarca = async (id, vinculo, situacao) => { try { await pgSb().from('pluggy_transacoes').update({ vinculo, situacao }).eq('pluggy_id', id); } catch (e) {} };
 const pgIgnorar = t => /grunheidt|ana paula|noemi rute|noemi r\b|transfer[eê]ncia entre contas|mesma titularidade|reserva|cofrinho|caixinha|aplica[çc][ãa]o|resgate|rendimento|investimento|cdb|tesouro/i.test(t.descricao || '');
 const pgFatura = t => /fatura|pag(amento|to)?\.? ?(de )?cart[ãa]o|pgto cart|pag fat/i.test(t.descricao || '');
+const PG_COMUNS = new Set(['enviado','enviada','recebido','recebida','pagamento','pagto','transferencia','compra','debito','credito','automatico','conta','cartao','para','com','mes','parte','luz','agua','casa','ltda','eireli','servicos','brasil','sa']);
+const pgPalavras = s => E.normName(s).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !PG_COMUNS.has(w));
+const pgParecido = (desc, e) => { const a = new Set(pgPalavras(desc)); return pgPalavras((e.nome || '') + ' ' + (e.conta || '') + ' ' + (e.obs || '')).some(w => a.has(w)); };
 window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   if (!ready || !S.config) return false;
   const contaDe = Object.fromEntries((contas || []).map(c => [c.account_id, c]));
@@ -2817,15 +2820,21 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
       }
       if (achou && achou.length) { achou.forEach(x => usados.add(x.e.key)); await pgMarca(t.pluggy_id, achou.map(x => x.e.key).join('+'), 'baixa'); continue; }
     }
-    /* 1. baixa de conta prevista (só conta corrente) */
-    if (!cartao) {
+    /* 1. baixa de conta prevista (só conta corrente).
+          Se você já lançou esse gasto (mesmo valor, até 3 dias), ele é ligado ao lançamento no passo 2, não vira baixa de outra conta.
+          Valor diferente do previsto só dá baixa se o nome do banco bate com a conta (ex.: "CEMIG" com "Luz (Cemig)");
+          um Pix para uma pessoa com valor parecido não dá baixa sozinho (07/12/2026: Pix da manicure virou baixa da Cemig). */
+    const jaLancado = !cartao && (S.lancamentos || []).some(l => !l.pluggy && (!l.meio || l.meio === 'conta') && Math.abs(Number(l.valor) - v) < 0.02 && Math.abs(E.diffDays(l.data || t.data, t.data)) <= 3);
+    if (!cartao && !jaLancado) {
       const cands = [];
       for (const m of [E.addMonth(t.data.slice(0, 7), -1), t.data.slice(0, 7), E.addMonth(t.data.slice(0, 7), 1)]) for (const e of E.eventsOfMonth(S, m)) {
         if (!['r', 'p', 'q'].includes(e.src) || e.foraCaixa || !e.valor || pagoJa(e.key) || usados.has(e.key) || E.cartaoDe(S, e)) continue;
         if ((e.valor < 0) !== saida) continue;
         const ev = Math.abs(e.valor), dd = E.diffDays(e.date, t.data);
         if (v < ev - 0.01 || v > ev * 1.3 + 0.01 || dd < -10 || dd > 15) continue;
-        cands.push({ e, exato: Math.abs(v - ev) < 0.02, dist: Math.abs(dd) });
+        const exato = Math.abs(v - ev) < 0.02;
+        if (!exato && !pgParecido(t.descricao, e)) continue;
+        cands.push({ e, exato, dist: Math.abs(dd) });
       }
       cands.sort((a, b) => (b.exato - a.exato) || a.dist - b.dist);
       if (cands.length && (cands.length === 1 || cands[0].exato !== cands[1].exato || cands[0].dist < cands[1].dist)) {
