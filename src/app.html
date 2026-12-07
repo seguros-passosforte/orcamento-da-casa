@@ -2035,7 +2035,15 @@ function openStrip(kind){
     (antesCaixa ? '<p class="hint" style="color:var(--warn)">O app passou a acompanhar o caixa completo em ' + dm(c.caixaDesde || '2026-11-01') + '. Antes disso, só aparece o que foi cadastrado: contas fixas, contas do mês e compras lançadas à vista. Faturas de cartão, empréstimos e transferências desse mês podem estar faltando.</p>' : '') +
     (real ? '' : '<p class="hint">Pelo caixa: cada item está no dia em que o dinheiro ' + (ent ? 'entra' : 'sai') + '. Toque num item para corrigir.</p>') +
     /* em ordem de data, sem separar por categoria (pedido da Ana em 07/12/2026) */
-    (rows.length ? '<div class="ledger">' + [...rows].sort((a, b) => a.date.localeCompare(b.date) || Math.abs(b.valor) - Math.abs(a.valor)).map(r => rowHTML(r, { saldo:false, check:false, clickable:!real, feito:real ? true : efetivado(r) })).join('') + '</div>' : '<div class="empty">Nada previsto.</div>') +
+    /* compras no cartão viram uma linha só por fatura (cartão + vencimento): no fluxo importa o valor que sai no dia do pagamento */
+    (rows.length ? '<div class="ledger">' + (() => { const fats = new Map(), soltos = [];
+      for (const r of rows) { const c = !ent && !real ? cartaoDoEvento(r) : null;
+        if (!c) { soltos.push({ r }); continue; }
+        const k = c.id + '|' + r.date, f = fats.get(k) || { r:{ key:'fatg:' + k, date:r.date, nome:'Fatura ' + c.nome.replace(/^Cartão /, ''), grupo:'Cartão', conta:'', valor:0 }, n:0, feito:true };
+        f.r.valor = E.r2(f.r.valor + r.valor); f.n++; if (!efetivado(r)) f.feito = false; fats.set(k, f); }
+      const linhas = [...soltos, ...[...fats.values()].map(f => ({ r:{ ...f.r, conta:plural(f.n, 'item', 'itens') }, feito:f.feito, fat:true }))];
+      return linhas.sort((a, b) => a.r.date.localeCompare(b.r.date) || Math.abs(b.r.valor) - Math.abs(a.r.valor))
+        .map(x => rowHTML(x.r, { saldo:false, check:false, clickable:!real && !x.fat, feito:x.fat ? x.feito : real ? true : efetivado(x.r) })).join(''); })() + '</div>' : '<div class="empty">Nada previsto.</div>') +
     (fora.length ? '<details class="grp" style="margin-top:8px"><summary><b>Fora do resultado</b><span class="num">' + fmt(fora.reduce((x, r) => x + Math.abs(r.valor), 0)) + '</span></summary><p class="hint" style="margin:4px 0">Resgates, empréstimos, quitações de dívida e acertos com o Daniel. Não entram nos números acima, mas entram no saldo das contas.</p><div class="ledger">' +
       fora.map(r => rowHTML(r, { saldo:false, check:false, clickable:true, feito:efetivado(r) })).join('') + '</div></details>' : ''),
     () => { $('#stClose').onclick = closeSheet; });
