@@ -1283,7 +1283,7 @@ function renderMes(p){
       '<div class="actions" style="margin-top:8px"><button class="btn small" type="button" data-goto="casa">Abrir o Estoque</button></div>') + h;
   }
   if (month === today().slice(0, 7)) h = saudeAviso(aviso) + h;
-  { const an = S.config.analise; if (an && an.mes === month && (an.itens || []).length) h += aviso('decidir', 'warnb', '<b>Para decidir</b> <span>(' + an.itens.length + ')</span>', '<ol style="margin:0;padding-left:18px">' + an.itens.map(x => '<li>' + x + '</li>').join('') + '</ol>' + (an.atualizadoEm ? '<p class="hint">Análise de ' + dm(an.atualizadoEm) + '</p>' : '')); }
+  { const an = null; /* análise automática desligada (Ana, 07/12/2026): o quadro saiu */ if (an && an.mes === month && (an.itens || []).length) h += aviso('decidir', 'warnb', '<b>Para decidir</b> <span>(' + an.itens.length + ')</span>', '<ol style="margin:0;padding-left:18px">' + an.itens.map(x => '<li>' + x + '</li>').join('') + '</ol>' + (an.atualizadoEm ? '<p class="hint">Análise de ' + dm(an.atualizadoEm) + '</p>' : '')); }
   $('#alertBox').innerHTML = h;
   $$('#alertBox details[data-av]').forEach(d => d.addEventListener('toggle', () => { d.open ? avAberto.add(d.dataset.av) : avAberto.delete(d.dataset.av); }));
 
@@ -1740,8 +1740,7 @@ function dvPorque(d){
     Daniel: d.danPago > 0 ? 'Pagou ' + fmt0(d.danPago) + ' da casa direto (mercado, açougue, cerveja)' + (d.deve.Daniel > 0.5 ? '. Falta mandar ' + fmt0(d.deve.Daniel) + ' por Pix.' : '.') : 'Ainda não pagou nada da casa neste mês.' };
 }
 function dvDecidir(d){
-  const a = S.config.analise;
-  if (a && a.mes === month && Array.isArray(a.itens) && a.itens.length) return a.itens;
+  /* a análise automática (texto da tarefa semanal) não aparece mais: estava desatualizada (Ana, 07/12/2026) */
   const passou = [], limite = [];
   for (const t of tetos()) { const lim = E.limTeto(t, month), g = d.it.filter(i => (t.cats || []).map(E.normCat).includes(i.cat)).reduce((x, i) => x + i.valor, 0); if (lim > 0 && g > lim) passou.push(esc(t.nome)); else if (lim > 0 && g >= lim * 0.9) limite.push(esc(t.nome)); }
   const out = [];
