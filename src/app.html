@@ -2016,6 +2016,17 @@ function countEst(it){
     $('#cSave').onclick = async () => {
       const q = Number($('#cQt').value); if (!(q >= 0) || $('#cQt').value === '') { $('#cErr').textContent = 'Informe a quantidade.'; return; }
       const dNova = $('#cDt').value || today(), extra = {};
+      /* alerta de contagem (Ana, 08/12/2026): só para os remédios da Noemi (não Ana, não Daniel). Se o que foi contado
+         difere do que a receita diz que devia ter em 2 dias de dose ou mais, avisa antes de salvar */
+      const ehRemNoemi = !it.grupoConsumo && E.normCat(it.matchCategoria || it.cat || 'Farmácia') === 'Farmácia' && it.pessoa !== 'Ana' && !/daniel/i.test((it.nome || '') + ' ' + (it.pessoa || ''));
+      const pd = Number(it.porDia) || 0, esp = E.stockInfo(it, S.estoqueCompras, dNova).unitsNow;
+      if (ehRemNoemi && pd > 0 && esp != null && !$('#cSave').dataset.ok && Math.abs(q - esp) >= 2 * pd) {
+        const dif = E.r2(q - esp), dias = Math.round(Math.abs(dif) / pd * 10) / 10;
+        $('#cErr').innerHTML = '<b>Atenção:</b> pela receita (' + String(pd).replace('.', ',') + ' por dia) deveria ter <b>' + String(E.r2(esp)).replace('.', ',') + '</b>, e você contou <b>' + String(q).replace('.', ',') + '</b>: ' +
+          String(Math.abs(dif)).replace('.', ',') + (dif < 0 ? ' a menos' : ' a mais') + ' (≈ ' + String(dias).replace('.', ',') + ' dias de dose). ' +
+          (dif < 0 ? 'Pode ser dose a mais, comprimido perdido ou contagem anterior errada.' : 'Pode ser dose esquecida, compra não registrada ou contagem anterior errada.') + ' Confira e salve de novo se estiver certo.';
+        $('#cSave').dataset.ok = '1'; $('#cSave').textContent = 'Salvar mesmo assim'; extra.alerta = true; return; }
+      if ($('#cSave').dataset.ok && esp != null) extra.ultimaDivergencia = { data:dNova, esperado:E.r2(esp), contado:q };
       /* consumo real: contagem anterior + compras no meio − contagem nova, dividido pelos dias */
       if (it.estoqueData && dNova > it.estoqueData && E.diffDays(it.estoqueData, dNova) >= 5) {
         const entrou = S.estoqueCompras.filter(c => c.itemId === it.id && c.data > it.estoqueData && c.data <= dNova).reduce((x, c) => x + (Number(c.unidades) || 0), 0);
