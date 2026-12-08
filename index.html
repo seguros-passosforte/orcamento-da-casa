@@ -1200,7 +1200,15 @@ function render(){
       fim = E.project(S, cur).closing;
       for (let k = cur; k > month; k = E.addMonth(k, -1)) { const tk = E.totals((realDoMes(k) || mesInteiro(k)).rows); fim -= tk.inS - tk.outS; }
     }
-    if (fim == null) { sm.textContent = '—'; sm.className = 'v'; $('#sMinDay').textContent = ''; }
+    /* mês atual: o saldo acumulado é o que existe AGORA nos bancos (Ana, 08/12/2026); o fim do mês previsto fica embaixo */
+    const bi = window.ocBancoInfo || {};
+    if (month === today().slice(0, 7) && bi.saldos && Object.keys(bi.saldos).length && fim != null) {
+      const manuais = Object.entries(c.saldosContas || {}).filter(([k]) => !(k in bi.saldos)).reduce((x, [, v]) => x + (Number(v.saldo) || 0), 0);
+      const agora = E.r2(Object.values(bi.saldos).reduce((x, v) => x + v, 0) + manuais);
+      sm.textContent = fmt(agora); sm.className = 'v ' + (agora < 0 ? 'neg' : 'pos');
+      $('#sMinDay').textContent = 'nos bancos agora · fim do mês ' + fmt(fim);
+    }
+    else if (fim == null) { sm.textContent = '—'; sm.className = 'v'; $('#sMinDay').textContent = ''; }
     else {
       if (month === cur && modo === 'parcial') {
         const agora = E.r2(Number(c.saldoInicial) + p.rows.filter(r => (r.date > c.saldoData || r.aposSaldo) && paidAt(r)).reduce((x, r) => x + r.valor, 0));
@@ -3172,7 +3180,7 @@ const aprendido = d => { const k = pgChave(d); return k ? ((S.config || {}).apre
 const PG_COMUNS = new Set(['enviado','enviada','recebido','recebida','pagamento','pagto','transferencia','compra','debito','credito','automatico','conta','cartao','para','com','mes','parte','luz','agua','casa','ltda','eireli','servicos','brasil','sa']);
 const pgPalavras = s => E.normName(s).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !PG_COMUNS.has(w));
 const pgParecido = (desc, e) => { const a = new Set(pgPalavras(desc)); return pgPalavras((e.nome || '') + ' ' + (e.conta || '') + ' ' + (e.obs || '')).some(w => a.has(w)); };
-window.ocRenderConcil = () => { try { renderPgFila(); } catch (e) {} };
+window.ocRenderConcil = () => { try { render(); } catch (e) { try { renderPgFila(); } catch (x) {} } };
 window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados, cartaoTx }) => {
   if (!ready || !S.config) return false;
   const contaDe = Object.fromEntries((contas || []).map(c => [c.account_id, c]));
