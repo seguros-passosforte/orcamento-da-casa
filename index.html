@@ -1008,14 +1008,17 @@ const Engine = (() => {
     }
     for (const e of cashEvents(state, key)) out.push(e);
     /* fatura real (Pluggy): quando o banco já fechou a fatura, o total dela vale. A diferença para o que o app previa entra como ajuste no vencimento */
+    /* fatura fechada no banco: o valor do banco SUBSTITUI o previsto (Ana, 08/12/2026). As compras previstas daquele
+       cartão naquela data saem do caixa e ficam guardadas dentro da fatura, só para consulta */
     const fr = (state.config && state.config.faturasReais) || {};
     for (const [k, total] of Object.entries(fr)) {
       const [cid, venc] = k.split('|'); if (!venc || venc.slice(0, 7) !== key || !(Number(total) >= 0)) continue;
-      const soma = out.filter(e => e.valor < 0 && e.date === venc && cartaoDe(state, e) === cid).reduce((t, e) => t - e.valor, 0);
-      const delta = r2(Number(total) - soma); if (Math.abs(delta) < 0.01) continue;
-      const c = cartoes(state).find(x => x.id === cid) || { nome:cid };
-      out.push({ key:'fr:' + cid + ':' + venc, src:'fr', date:venc, nome:'Ajuste para a fatura real do ' + c.nome.replace(/^Cartão /, 'cartão '), grupo:'Cartão', conta:c.nome, cartao:cid,
-        valor:-delta, tipo:'despesa', obs:'Fatura fechada no banco: ' + Number(total).toLocaleString('pt-BR', { style:'currency', currency:'BRL' }) + '; o app previa ' + soma.toLocaleString('pt-BR', { style:'currency', currency:'BRL' }) });
+      const dentro = out.filter(e => e.valor < 0 && e.date === venc && cartaoDe(state, e) === cid);
+      for (const e of dentro) out.splice(out.indexOf(e), 1);
+      const soma = r2(dentro.reduce((t, e) => t - e.valor, 0)), c = cartoes(state).find(x => x.id === cid) || { nome:cid };
+      out.push({ key:'fr:' + cid + ':' + venc, src:'fr', date:venc, nome:'Fatura ' + String(c.nome).replace(/^Cartão /, ''), grupo:'Cartão', conta:c.nome, cartao:cid,
+        valor:-r2(Number(total)), tipo:'despesa', faturaBanco:true, previstoApp:soma, itens:dentro,
+        obs:'Valor da fatura fechada no banco' + (Math.abs(soma - Number(total)) >= 0.01 ? ' (o app previa ' + soma.toLocaleString('pt-BR', { style:'currency', currency:'BRL' }) + ')' : '') });
     }
     /* no mesmo dia, entradas primeiro (dinheiro cai antes de pagar) */
     return out.sort((a, b) => a.date.localeCompare(b.date) || (b.valor > 0) - (a.valor > 0) || a.valor - b.valor);
@@ -1594,7 +1597,9 @@ function abrirFaturaGrupo(k){
   const g = FAT_GRUPOS.get(k); if (!g) return;
   openSheet('<div class="panel-head"><h2>' + esc(g.nome) + ' · ' + dm(g.date) + '</h2><button class="btn small" type="button" id="fgFechar">Fechar</button></div>' +
     '<p class="hint">O que o app conta nesta fatura, por categoria. As compras uma a uma estão na aba Gastos.</p><div class="ledger">' +
-    g.itens.map(r => rowHTML(r, { saldo:false, check:false, clickable:!String(r.key).startsWith('l:') && !String(r.key).startsWith('t:') && !String(r.key).startsWith('fr:'), feito:false })).join('') +
+    g.itens.flatMap(r => r.faturaBanco ? [r, ...(r.itens || []).map(x => ({ ...x, _dentro:true }))] : [r]).map(r => r._dentro
+      ? '<div class="row" style="opacity:.75"><span class="d"></span><span class="t"><span class="gc">dentro: ' + esc(r.nome) + ' · ' + esc(E.normCat(r.grupo)) + '</span></span><span class="a">' + fmt(Math.abs(r.valor)) + '</span></div>'
+      : rowHTML(r.faturaBanco ? { ...r, conta:'valor do banco' + (Math.abs((r.previstoApp || 0) - Math.abs(r.valor)) >= 0.01 ? ' (app previa ' + fmt(r.previstoApp) + ')' : '') } : r, { saldo:false, check:false, clickable:!/^(l|t|fr):/.test(String(r.key)), feito:false })).join('') +
     '</div><div class="kv" style="margin-top:8px"><span><b>Total</b></span><span class="num neg"><b>' + fmt(Math.abs(g.valor)) + '</b></span></div>', () => { const b = $('#fgFechar'); if (b) b.onclick = closeSheet; });
 }
 function agruparFaturas(rows){
