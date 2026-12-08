@@ -1600,7 +1600,7 @@ function abrirFaturaGrupo(k){
 function agruparFaturas(rows){
   if (!rows.length) return rows;
   const base = rows[0].saldo - rows[0].valor, out = [], grupos = new Map();
-  for (const r of rows) { const c = r.valor < 0 && !r.faturaPaga ? cartaoDoEvento(r) : null;
+  for (const r of rows) { const c = (r.valor < 0 || r.src === 'fr') && !r.faturaPaga ? cartaoDoEvento(r) : null;
     if (!c) { out.push({ ...r }); continue; }
     const k = c.id + '|' + r.date; let g = grupos.get(k);
     if (!g) { g = { key:'x:fat:' + k, date:r.date, nome:'Fatura ' + c.nome.replace(/^Cartão /, ''), grupo:'Cartão', conta:'', valor:0, n:0, _fat:true, itens:[] }; grupos.set(k, g); out.push(g); FAT_GRUPOS.set(g.key, g); }
@@ -2380,8 +2380,10 @@ function mesInteiro(key){
 function openStrip(kind){
   S.hoje = today();
   const real = realDoMes(month), p = real || mesInteiro(month), ent = kind === 'in';
-  const rowsAll = p.rows.filter(r => ent ? r.valor > 0 : r.valor < 0), rows = rowsAll.filter(r => !foraRes(r)), fora = rowsAll.filter(foraRes);
-  const tot = rows.reduce((x, r) => x + Math.abs(r.valor), 0), totE = rows.filter(r => real || efetivado(r)).reduce((x, r) => x + Math.abs(r.valor), 0);
+  /* o ajuste da fatura real (src 'fr') pode ser positivo quando o banco cobrou menos que o previsto: ele é parte da fatura, não uma entrada */
+  const rowsAll = p.rows.filter(r => ent ? (r.valor > 0 && r.src !== 'fr') : (r.valor < 0 || (r.src === 'fr' && r.valor !== 0))), rows = rowsAll.filter(r => !foraRes(r)), fora = rowsAll.filter(foraRes);
+  const sg = r => ent ? r.valor : -r.valor;
+  const tot = rows.reduce((x, r) => x + sg(r), 0), totE = rows.filter(r => real || efetivado(r)).reduce((x, r) => x + sg(r), 0);
   const by = new Map(); rows.forEach(r => { const g = (ent && !real) ? 'Receitas' : (r.grupo || 'Outros'); const o = by.get(g) || { rows:[], tot:0 }; o.rows.push(r); o.tot += Math.abs(r.valor); by.set(g, o); });
   const gs = [...by.entries()].sort((a, b) => b[1].tot - a[1].tot);
   const c = S.config || {}, parcial = c.saldoData && c.saldoData.slice(0, 7) >= month;
