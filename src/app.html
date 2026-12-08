@@ -2850,7 +2850,7 @@ const pgMarca = async (id, vinculo, situacao) => { try { await pgSb().from('plug
    - rendimentos de conta viram receita "Rendimentos" */
 const pgFamilia = t => /grunheidt|ana paula|noemi rute|noemi r\b|transfer[eê]ncia entre contas|mesma titularidade/i.test(t.descricao || '');
 const pgReserva = t => /reserva|cofrinho|caixinha|aplica[çc][ãa]o(?! autom)|resgate|investimento|cdb|tesouro/i.test(t.descricao || '') && !pgRendimento(t);
-const pgRendimento = t => /rendimento|remunera[çc][ãa]o/i.test(t.descricao || '');
+const pgRendimento = t => /rendimento|remunera[çc][ãa]o|meli d[oó]lar/i.test(t.descricao || ''); /* Meli Dólar (cashback do Mercado Pago) vendido = rendimento (Ana, 08/12/2026) */
 const pgFatura = t => /fatura|pag(amento|to)?\.? ?(de )?cart[ãa]o|pgto cart|pag fat/i.test(t.descricao || '');
 /* quem é quem: o app aprende com cada classificação (fila "Lançar" ou gasto lançado que bateu com o banco) e sugere da próxima vez */
 const pgChave = d => E.normName(d).replace(/\|/g, ' ').replace(/^(pix (enviado|recebido)|pagamento (com pix|efetuado)|transferencia (recebida|enviada)|ted (recebida|enviada)|compra( no debito)?)\s*/, '').replace(/[0-9*#.\/-]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ');
