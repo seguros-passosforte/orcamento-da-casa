@@ -81,9 +81,13 @@ Deno.serve(async (req) => {
                 numero: c.number, saldo: c.balance, saldo_em: it.lastUpdatedAt || new Date().toISOString(),
                 limite: c.creditData?.creditLimit ?? null, limite_disponivel: c.creditData?.availableCreditLimit ?? null, bank_data: c.bankData ?? null },
                 { onConflict: 'account_id' });
-              // transações: 60 dias na primeira vez, depois 15 (cobre atrasos do banco)
+              // transações: conta corrente 60 dias na primeira vez, depois 15.
+              // Cartão: sempre 120 dias. A compra chega PENDENTE e sem fatura; quando a fatura fecha, o banco a confirma e
+              // liga à fatura (billId), mas a data continua a da compra. Com só 15 dias, essas confirmações de compras mais
+              // antigas (e as parcelas) nunca eram buscadas de novo, e as faturas ficavam incompletas (08/12/2026).
+              // Esses dados já estão guardados na Pluggy: buscar de novo não gasta as consultas do Open Finance.
               const { count } = await db.from('pluggy_transacoes').select('pluggy_id', { count: 'exact', head: true }).eq('account_id', c.id);
-              const de = dia(new Date(Date.now() - (count ? 15 : 60) * 86400e3));
+              const de = dia(new Date(Date.now() - (c.type === 'CREDIT' ? 120 : (count ? 15 : 60)) * 86400e3));
               // /v2/transactions com cursor (o antigo, por página, foi desligado pela Pluggy: 410)
               let q: string | null = `?accountId=${c.id}&dateFrom=${de}`;
               for (let volta = 0; q && volta < 50; volta++) {
