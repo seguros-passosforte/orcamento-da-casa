@@ -214,12 +214,14 @@ async function bancos(){
   const concilia = async () => {
     for (let i = 0; i < 20 && !(window.ocPluggyAplicar && window.ocCfg && window.ocCfg().cartoes); i++) await new Promise(r => setTimeout(r, 1000));
     if (!window.ocPluggyAplicar) return;
-    const [{ data:trans }, { data:contas }, { data:faturas }, { data:vincs }] = await Promise.all([
+    const [{ data:trans }, { data:contas }, { data:faturas }, { data:vincs }, { data:cartaoTx }] = await Promise.all([
       sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,tipo,status,metadata,vinculo,situacao').gte('data', '2026-12-01').or('situacao.is.null,situacao.eq.ignorada').limit(3000),
       sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar'),
-      sb.from('pluggy_faturas').select('account_id,vencimento,total'),
-    sb.from('pluggy_transacoes').select('vinculo').gte('data', '2026-11-01').not('vinculo', 'is', null).limit(5000)]);
-    for (let i = 0; i < 20; i++) { const r = await window.ocPluggyAplicar({ trans:trans || [], contas:contas || [], faturas:faturas || [], vinculados:(vincs || []).map(x => x.vinculo) }); if (r !== false) break; await new Promise(r => setTimeout(r, 1000)); }
+      sb.from('pluggy_faturas').select('account_id,vencimento,total,bill_id'),
+    sb.from('pluggy_transacoes').select('vinculo').gte('data', '2026-11-01').not('vinculo', 'is', null).limit(5000),
+    /* compras do cartão com a fatura a que pertencem (billId), para conferir cada fatura fechada item a item */
+    sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,situacao,vinculo,metadata').gte('data', '2026-09-15').limit(5000)]);
+    for (let i = 0; i < 20; i++) { const r = await window.ocPluggyAplicar({ trans:trans || [], contas:contas || [], faturas:faturas || [], vinculados:(vincs || []).map(x => x.vinculo), cartaoTx:cartaoTx || [] }); if (r !== false) break; await new Promise(r => setTimeout(r, 1000)); }
   };
   /* regra aprovada pela Ana em 02/12/2026: o saldo de partida passa a vir da Pluggy (contas ligadas; Itaú segue manual).
      O que estava previsto sem baixa até a data aparece para ela decidir (pagar ou adiar); nada é apagado */

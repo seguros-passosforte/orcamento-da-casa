@@ -507,12 +507,14 @@ async function bancos(){
   const concilia = async () => {
     for (let i = 0; i < 20 && !(window.ocPluggyAplicar && window.ocCfg && window.ocCfg().cartoes); i++) await new Promise(r => setTimeout(r, 1000));
     if (!window.ocPluggyAplicar) return;
-    const [{ data:trans }, { data:contas }, { data:faturas }, { data:vincs }] = await Promise.all([
+    const [{ data:trans }, { data:contas }, { data:faturas }, { data:vincs }, { data:cartaoTx }] = await Promise.all([
       sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,tipo,status,metadata,vinculo,situacao').gte('data', '2026-12-01').or('situacao.is.null,situacao.eq.ignorada').limit(3000),
       sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar'),
-      sb.from('pluggy_faturas').select('account_id,vencimento,total'),
-    sb.from('pluggy_transacoes').select('vinculo').gte('data', '2026-11-01').not('vinculo', 'is', null).limit(5000)]);
-    for (let i = 0; i < 20; i++) { const r = await window.ocPluggyAplicar({ trans:trans || [], contas:contas || [], faturas:faturas || [], vinculados:(vincs || []).map(x => x.vinculo) }); if (r !== false) break; await new Promise(r => setTimeout(r, 1000)); }
+      sb.from('pluggy_faturas').select('account_id,vencimento,total,bill_id'),
+    sb.from('pluggy_transacoes').select('vinculo').gte('data', '2026-11-01').not('vinculo', 'is', null).limit(5000),
+    /* compras do cartão com a fatura a que pertencem (billId), para conferir cada fatura fechada item a item */
+    sb.from('pluggy_transacoes').select('pluggy_id,account_id,data,descricao,valor,situacao,vinculo,metadata').gte('data', '2026-09-15').limit(5000)]);
+    for (let i = 0; i < 20; i++) { const r = await window.ocPluggyAplicar({ trans:trans || [], contas:contas || [], faturas:faturas || [], vinculados:(vincs || []).map(x => x.vinculo), cartaoTx:cartaoTx || [] }); if (r !== false) break; await new Promise(r => setTimeout(r, 1000)); }
   };
   /* regra aprovada pela Ana em 02/12/2026: o saldo de partida passa a vir da Pluggy (contas ligadas; Itaú segue manual).
      O que estava previsto sem baixa até a data aparece para ela decidir (pagar ou adiar); nada é apagado */
@@ -3171,7 +3173,7 @@ const PG_COMUNS = new Set(['enviado','enviada','recebido','recebida','pagamento'
 const pgPalavras = s => E.normName(s).split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !PG_COMUNS.has(w));
 const pgParecido = (desc, e) => { const a = new Set(pgPalavras(desc)); return pgPalavras((e.nome || '') + ' ' + (e.conta || '') + ' ' + (e.obs || '')).some(w => a.has(w)); };
 window.ocRenderConcil = () => { try { renderPgFila(); } catch (e) {} };
-window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
+window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados, cartaoTx }) => {
   if (!ready || !S.config) return false;
   const contaDe = Object.fromEntries((contas || []).map(c => [c.account_id, c]));
   const hoje = today(), feitos = [];
@@ -3185,6 +3187,16 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
     const cid = c.conta_app.slice(7), cc = E.cartoes(S).find(x => x.id === cid); if (!cc) continue;
     const m = f.vencimento.slice(0, 7), venc = m + '-' + String(Math.min(Number(cc.vence) || 7, E.daysIn(m))).padStart(2, '0');
     fr[cid + '|' + venc] = E.r2(Number(f.total));
+  }
+  /* conferência de cada fatura fechada: o total do banco tem de ser a soma das compras que o banco detalhou nela (Ana, 08/12/2026) */
+  pgFaturasCheck = [];
+  for (const f of faturas || []) {
+    const c = contaDe[f.account_id]; if (!c || !String(c.conta_app || '').startsWith('cartao:') || f.total == null || !f.vencimento || !f.bill_id) continue;
+    if (f.vencimento < E.addDays(hoje, -40)) continue;
+    const its = (cartaoTx || []).filter(t => t.account_id === f.account_id && ((t.metadata || {}).cartao || {}).billId === f.bill_id && !/pagamento de fatura|pagamento recebido|pagto fatura/i.test(t.descricao || ''));
+    const soma = E.r2(its.reduce((x, t) => x + Number(t.valor || 0), 0)), cid = c.conta_app.slice(7);
+    pgFaturasCheck.push({ cid, nome:((E.cartoes(S).find(x => x.id === cid) || {}).nome || cid).replace(/^Cartão /, ''), venc:f.vencimento, total:E.r2(Number(f.total)), soma, n:its.length,
+      semClass:its.filter(t => !t.situacao && t.data >= PG_DESDE).length, falta:Math.abs(Number(f.total) - soma) <= 0.011 ? 0 : E.r2(Number(f.total) - soma) }); /* o banco manda o total com 4 casas: 1 centavo de arredondamento não é diferença */
   }
   if (JSON.stringify(fr) !== JSON.stringify(S.config.faturasReais || {})) { try { await retry(() => db.doc('config/geral').set({...S.config, faturasReais:fr})); } catch (e) {} }
   const usados = new Set(), pagosNovos = {};
@@ -3303,7 +3315,7 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados }) => {
   if (feitos.length) toast(feitos.length === 1 ? feitos[0] : plural(feitos.length, 'movimento conciliado', 'movimentos conciliados') + ' sozinho pelo banco: ' + feitos.slice(0, 3).join(' · ') + (feitos.length > 3 ? '…' : ''));
 };
 /* o app como espelho dos bancos: o que está no app (pago ou lançado na conta) e não apareceu no banco */
-let pgVinc = new Set(), pgPronto = false;
+let pgVinc = new Set(), pgPronto = false, pgFaturasCheck = [];
 const CONTA_FORA = /ita[uú]|mercantil|caju|dinheiro|esp[eé]cie|daniel/i;
 function faltaNoBanco(){
   const bi = window.ocBancoInfo || {}, ate = bi.ate; if (!pgPronto || !ate || !S.config) return [];
@@ -3338,7 +3350,7 @@ function renderPgFila(){
     status = '<div class="kv"><span>Bancos no fim de ' + dm(dia) + '</span><span class="num">' + fmt(banco) + '</span></div><div class="kv"><span>App na mesma data</span><span class="num">' + (app == null ? '—' : fmt(app)) + '</span></div>' +
       (dif == null ? '' : Math.abs(dif) < 0.01 ? '<p class="hint pos" style="margin:2px 0 6px"><b>✓ O app é o espelho dos bancos.</b></p>' : '<p class="hint" style="margin:2px 0 6px;color:var(--warn)"><b>Diferença de ' + fmt(Math.abs(dif)) + '</b> (o banco tem ' + (dif < 0 ? 'menos' : 'mais') + '). As listas abaixo mostram de onde ela vem.</p>');
   }
-  if (!pgFila.length && !falta.length && !status) { el.innerHTML = ''; return; }
+  if (!pgFila.length && !falta.length && !status && !pgFaturasCheck.length) { el.innerHTML = ''; return; }
   const nomeConta = c => (c.cartao ? 'Cartão ' : '') + (CONTA_NOME[c.c.conta_app] || CONTA_NOME[c.cartao] || (E.cartoes(S).find(x => x.id === c.cartao) || {}).nome || c.c.conta_app);
   const cats = E.CATEGORIAS.filter(x => x !== 'Receitas' && x !== 'Empréstimos');
   const nPend = pgFila.length + falta.length;
@@ -3351,6 +3363,10 @@ function renderPgFila(){
         (f.duvida ? ' · pode ser: ' + f.duvida.map(e => esc(e.nome)).join(' ou ') : '') + (f.duplos ? ' · ' + f.duplos.length + ' lançamentos iguais no app' : '') + '</small>' +
         '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option' + (ap && ap.cat === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small' + (ap ? ' primary' : '') + '" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
         '<button class="btn small" type="button" data-pgign="' + i + '">' + (pgFamilia(t) ? 'Transferência entre contas' : 'Ignorar') + '</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div>' +
+    (pgFaturasCheck.length ? '<h3 style="margin:10px 0 2px">Faturas fechadas: total x compras</h3>' + pgFaturasCheck.sort((a, b) => a.venc.localeCompare(b.venc)).map(f =>
+      '<div class="kv"><span>' + esc(f.nome) + ' · ' + dm(f.venc) + '</span><span class="num">' + fmt(f.total) + '</span></div>' +
+      (Math.abs(f.falta) < 0.01 ? '<p class="hint pos" style="margin:0 0 4px">✓ ' + plural(f.n, 'compra detalhada', 'compras detalhadas') + ' somam o total' + (f.semClass ? ', ' + f.semClass + ' ainda sem categoria (acima)' : ', todas classificadas') + '.</p>'
+        : '<p class="hint" style="margin:0 0 4px;color:var(--warn)">O banco detalhou ' + fmt(f.soma) + ' em ' + plural(f.n, 'compra', 'compras') + '; <b>faltam ' + fmt(Math.abs(f.falta)) + '</b> que o banco não mandou item a item. Confira no app do banco o que compõe essa fatura e me diga.</p>')).join('') : '') +
     '<h3 style="margin:10px 0 2px">No app, falta no banco ' + (falta.length ? '(' + falta.length + ')' : '✓') + '</h3>' +
     (falta.length ? '<p class="hint">Está no app como pago ou gasto na conta, mas o banco não mostra. Se foi em outra data ou outro valor, toque no item para corrigir.</p><div class="ledger">' +
       falta.map(f => '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto;align-items:start"><span class="d">' + dm(f.data) + '</span><span class="t"><b>' + esc(f.nome) + '</b>' +
