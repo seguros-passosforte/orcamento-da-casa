@@ -919,10 +919,10 @@ const Engine = (() => {
         const d = j ? addMonth(d0.slice(0, 7), j) + '-' + d0.slice(8) : d0; if (d.slice(0, 7) !== key) continue;
         const base = Math.floor(tot / np * 100) / 100, v = j === np - 1 ? r2(tot - base * (np - 1)) : base;
         const mi = meioInfo(st, l.meio), cat = normCat(l.cat), k = d + '|' + (mi.id || 'conta') + '|' + cat;
-        const a = agg.get(k) || { date:d, mi, cat, total:0, n:0 }; a.total += v; a.n++; agg.set(k, a);
+        const a = agg.get(k) || { date:d, mi, cat, total:0, n:0, ids:[] }; a.total += v; a.n++; a.ids.push({ id:l.id, v, j, np }); agg.set(k, a);
       }
     }
-    for (const [k, a] of agg) out.push({ key:'l:' + k, src:'l', date:a.date, nome:a.cat + (a.mi.tipo === 'conta' ? ': compras à vista' : ': compras no ' + a.mi.nome.replace(/^Cartão /, 'cartão ')), grupo:a.cat, conta:a.mi.tipo === 'conta' ? 'Débito / Pix' : a.mi.nome, valor:-r2(a.total), tipo:'despesa', obs:a.n + (a.n === 1 ? ' gasto' : ' gastos'), cartao:a.mi.id || '' });
+    for (const [k, a] of agg) out.push({ key:'l:' + k, src:'l', date:a.date, nome:a.cat + (a.mi.tipo === 'conta' ? ': compras à vista' : ': compras no ' + a.mi.nome.replace(/^Cartão /, 'cartão ')), grupo:a.cat, conta:a.mi.tipo === 'conta' ? 'Débito / Pix' : a.mi.nome, valor:-r2(a.total), tipo:'despesa', obs:a.n + (a.n === 1 ? ' gasto' : ' gastos'), cartao:a.mi.id || '' , ids:a.ids});
     /* reserva do que falta gastar de cada teto */
     const hoje = c.hoje || st.hoje || null; if (!hoje) return out;
     const reserva = c.reservaMeio || 'cartao';
@@ -1581,6 +1581,14 @@ function renderSaldoNow(){
 /* faturas: soma por cartão do que vence na próxima fatura (compras lançadas, parcelas, fixas e a reserva dos tetos) */
 /* compras do cartão viram uma linha só por fatura (cartão + vencimento), com o saldo recalculado na sequência */
 const FAT_GRUPOS = new Map();
+/* tocar numa linha de gastos somados (ex.: "Gastos pessoais Ana: compras à vista") mostra os lançamentos que a compõem */
+function abrirGastosLinha(k){
+  const r = rowPorChave(k) || [...FAT_GRUPOS.values()].flatMap(g => g.itens).find(x => x.key === k); if (!r || !r.ids || !r.ids.length) return false;
+  openSheet('<div class="panel-head"><h2>' + esc(r.nome) + ' · ' + dm(r.date) + '</h2><button class="btn small" type="button" id="glFechar">Fechar</button></div><div class="ledger">' +
+    r.ids.map(x => { const l = S.lancamentos.find(y => y.id === x.id) || {}; return '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto"><span class="d">' + dm(l.data || r.date) + '</span><span class="t"><b>' + esc(l.desc || l.cat || 'Gasto') + '</b><span class="gc">' + esc(E.normCat(l.cat)) + (x.np > 1 ? ' · parcela ' + (x.j + 1) + '/' + x.np : '') + (l.obs ? ' · ' + esc(String(l.obs).slice(0, 90)) : '') + '</span></span><span class="a neg">' + fmt(x.v) + '</span></div>'; }).join('') +
+    '</div><p class="hint">Para corrigir ou excluir, abra o gasto na aba Gastos.</p>', () => { const b = $('#glFechar'); if (b) b.onclick = closeSheet; });
+  return true;
+}
 /* tocar numa fatura agrupada abre o que está dentro dela, com a categoria de cada parte */
 function abrirFaturaGrupo(k){
   const g = FAT_GRUPOS.get(k); if (!g) return;
@@ -2166,7 +2174,7 @@ document.addEventListener('click', async ev => {
   if (uc) { const p = S.pontuais.find(x => x.id === uc.dataset.usecap); if (!p) return; try { await put('pontuais', {...p, planejado:Number(uc.dataset.cap)}); toast('Previsão atualizada para ' + fmt(Number(uc.dataset.cap)) + '.'); } catch (x) { toast(errMsg(x)); } return; }
   const ed = ev.target.closest('[data-edit]');
   if (ed && ed.dataset.edit.startsWith('x:fat:')) { abrirFaturaGrupo(ed.dataset.edit); return; }
-  if (ed && !ev.target.closest('input') && !ed.dataset.edit.startsWith('x:')) { const k = ed.dataset.edit; if (k.startsWith('r:')) editRec(S.recorrentes.find(r => r.id === k.split(':')[1])); else if (k.startsWith('e:')) { closeSheet(); setTab('casa'); } else if (k.startsWith('l:') || k.startsWith('t:')) { closeSheet(); setTab('mes'); const g = $('#grpPanel'); if (g) g.scrollIntoView({ behavior:'smooth' }); } else if (k.startsWith('q:')) editPer(S.periodicas.find(q => q.id === k.split(':')[1])); else editPont(S.pontuais.find(p => p.id === k.slice(2))); return; }
+  if (ed && !ev.target.closest('input') && !ed.dataset.edit.startsWith('x:')) { const k = ed.dataset.edit; if (k.startsWith('r:')) editRec(S.recorrentes.find(r => r.id === k.split(':')[1])); else if (k.startsWith('e:')) { closeSheet(); setTab('casa'); } else if (k.startsWith('l:') && abrirGastosLinha(k)) {} else if (k.startsWith('l:') || k.startsWith('t:')) { closeSheet(); setTab('mes'); const g = $('#grpPanel'); if (g) g.scrollIntoView({ behavior:'smooth' }); } else if (k.startsWith('q:')) editPer(S.periodicas.find(q => q.id === k.split(':')[1])); else editPont(S.pontuais.find(p => p.id === k.slice(2))); return; }
   const er = ev.target.closest('[data-editrec]'); if (er) { editRec(S.recorrentes.find(r => r.id === er.dataset.editrec)); return; }
   const ep = ev.target.closest('[data-editpont]'); if (ep) { editPont(S.pontuais.find(p => p.id === ep.dataset.editpont)); return; }
   const edv = ev.target.closest('[data-editdiv]'); if (edv) { editDiv(S.dividas.find(d => d.id === edv.dataset.editdiv)); return; }
