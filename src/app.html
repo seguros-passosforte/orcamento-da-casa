@@ -2918,8 +2918,12 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados, cartaoTx }
       if (!saida) { await ligar(t.pluggy_id, null, 'ignorada'); continue; } /* pagamento recebido / estorno no cartão */
       const cm = (t.metadata && t.metadata.cartao) || {};
       if (Number(cm.installmentNumber) > 1) { await ligar(t.pluggy_id, null, 'parcela'); continue; } /* parcela de compra já registrada */
-    } else if (saida && pgFatura(t)) {
-      /* pagamento de fatura: cartão do mesmo banco (ou citado na descrição), vencimento mais perto (±10 dias) */
+    } else if (saida && !cartao && (pgFatura(t) || Object.entries(fr).some(([k, tot]) => Math.abs(Number(tot) - v) < 0.01 && Math.abs(E.diffDays(k.split('|')[1], t.data)) <= 10))) {
+      /* pagamento de fatura: cartão do mesmo banco (ou citado na descrição), vencimento mais perto (±10 dias).
+         Também reconhece o Pix com o valor exato de uma fatura fechada (ex.: "Pagamento com Pix NU PAGAMENTOS" de 2.234,55) */
+      const exata = Object.entries(fr).filter(([k, tot]) => Math.abs(Number(tot) - v) < 0.01 && Math.abs(E.diffDays(k.split('|')[1], t.data)) <= 10).map(([k]) => k.split('|'));
+      if (exata.length === 1 && !pgFatura(t)) { const [cid, venc] = exata[0], k = 'f:' + cid + ':' + venc, cc = E.cartoes(S).find(x => x.id === cid) || { nome:cid };
+        if (!pagoJa(k)) { marcaPago(venc.slice(0, 7), k, t.data); feitos.push('Fatura ' + String(cc.nome).replace(/^Cartão /, '') + ' paga em ' + dm(t.data)); } await ligar(t.pluggy_id, k, 'fatura'); continue; }
       const banco = /nubank|nu pag/i.test(t.descricao) ? 'nubank' : /mercado ?pago/i.test(t.descricao) ? 'mercadopago' : /ita[uú]/i.test(t.descricao) ? 'itau' : /inter\b/i.test(t.descricao) ? 'inter' : c.conta_app.split('-')[0];
       const cands = E.cartoes(S).filter(x => x.id.startsWith(banco) && (banco !== 'santander' || x.id === 'santander-' + c.conta_app.split('-')[1]));
       let best = null;
