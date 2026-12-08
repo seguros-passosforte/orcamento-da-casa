@@ -2273,7 +2273,10 @@ function renderRem(){
       '<div style="padding:0 0 12px 22px"><small style="display:block;line-height:1.6;color:var(--muted)">' + lines.join('<br>') + '</small>' +
       '<span class="actions" style="margin-top:8px"><button class="btn small primary" type="button" data-buy="' + esc(it.id) + '">Registrar compra</button><button class="btn small" type="button" data-count="' + esc(it.id) + '">Contar estoque</button><button class="btn small" type="button" data-editest="' + esc(it.id) + '">Editar</button></span></div></details>';
   };
-  const rem = items.filter(i => tipoEst(i) === 'Remédios'), out = items.filter(i => tipoEst(i) !== 'Remédios');
+  /* em ordem de quem acaba primeiro (Ana, 08/12/2026); sem data de fim vai para o fim da lista */
+  const acaba = i => { const x = E.stockInfo(i, S.estoqueCompras, t); return x.acabaEm || '9999'; };
+  const porFim = (a, b) => acaba(a).localeCompare(acaba(b)) || String(a.nome).localeCompare(String(b.nome));
+  const rem = items.filter(i => tipoEst(i) === 'Remédios').sort(porFim), out = items.filter(i => tipoEst(i) !== 'Remédios').sort(porFim);
   $('#estList').innerHTML = rem.length ? rem.map(linha).join('') : '<div class="empty">Nenhum remédio. Toque em "+ Novo remédio".</div>';
   $('#estList2').innerHTML = out.length ? out.map(linha).join('') : '<div class="empty">Nenhum item. Toque em "+ Novo item".</div>';
   $$('#estList details[data-est], #estList2 details[data-est]').forEach(d => d.addEventListener('toggle', () => { d.open ? estAberto.add(d.dataset.est) : estAberto.delete(d.dataset.est); }));
