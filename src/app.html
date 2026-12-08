@@ -2883,7 +2883,9 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados, cartaoTx }
     const c = contaDe[f.account_id]; if (!c || !String(c.conta_app || '').startsWith('cartao:') || f.total == null || !f.vencimento || !f.bill_id) continue;
     if (f.vencimento < E.addDays(hoje, -40)) continue;
     const its = (cartaoTx || []).filter(t => t.account_id === f.account_id && ((t.metadata || {}).cartao || {}).billId === f.bill_id && !/pagamento de fatura|pagamento recebido|pagto fatura/i.test(t.descricao || ''));
-    const soma = E.r2(its.reduce((x, t) => x + Number(t.valor || 0), 0)), cid = c.conta_app.slice(7);
+    /* alguns bancos já descontam o estorno na fatura (soma com créditos), outros o mostram à parte (só as compras) */
+    const soma0 = E.r2(its.reduce((x, t) => x + Number(t.valor || 0), 0)), soCompras = E.r2(its.filter(t => Number(t.valor) > 0).reduce((x, t) => x + Number(t.valor), 0));
+    const soma = Math.abs(Number(f.total) - soCompras) <= 0.011 ? soCompras : soma0, cid = c.conta_app.slice(7);
     pgFaturasCheck.push({ cid, nome:((E.cartoes(S).find(x => x.id === cid) || {}).nome || cid).replace(/^Cartão /, ''), venc:f.vencimento, total:E.r2(Number(f.total)), soma, n:its.length,
       semClass:its.filter(t => !t.situacao && t.data >= PG_DESDE).length, falta:Math.abs(Number(f.total) - soma) <= 0.011 ? 0 : E.r2(Number(f.total) - soma) }); /* o banco manda o total com 4 casas: 1 centavo de arredondamento não é diferença */
   }
