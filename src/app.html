@@ -509,10 +509,22 @@ const Engine = (() => {
   const normCat = c => { c = String(c || '').trim(); if (!c) return 'Outros'; if (c === 'Cartão') return 'Cartão'; return CAT_ANTIGA[c] || c; };
   /* compra que vale por vários meses (estoque para 2 ou 4 meses): campo competencias {aaaa-mm: valor}.
      Nos tetos e no resultado do mês conta a parte de cada mês; no caixa o valor inteiro sai na data do pagamento. */
-  function noMes(ls, M){
+  /* compra parcelada no cartão (Ana, 10/12/2026): nas categorias, cada parcela conta no mês da fatura em que cai,
+     com o mesmo valor que sai no caixa. Se o lançamento tiver competencias escritas à mão, valem elas */
+  function competenciasDe(st, l){
+    if (l.competencias && typeof l.competencias === 'object' && !Array.isArray(l.competencias)) return l.competencias;
+    const np = Math.max(1, Math.round(Number(l.parcelas) || 1));
+    if (np < 2 || !st || !l.data || !/^cartao:/.test(l.meio || '')) return null;
+    let d0; try { d0 = cashDate(st, l.meio, l.data); } catch (x) { return null; }
+    if (!d0) return null;
+    const tot = Number(l.valor) || 0, base = Math.floor(tot / np * 100) / 100, out = {};
+    for (let j = 0; j < np; j++) { const m = addMonth(d0.slice(0, 7), j); out[m] = r2((out[m] || 0) + (j === np - 1 ? tot - base * (np - 1) : base)); }
+    return out;
+  }
+  function noMes(ls, M, st){
     const out = [];
     for (const l of ls || []) {
-      const c = l.competencias;
+      const c = competenciasDe(st, l);
       if (c && typeof c === 'object' && !Array.isArray(c)) {
         const v = Number(c[M]) || 0; if (!(v > 0)) continue;
         const f = v / (Number(l.valor) || v);
@@ -633,7 +645,7 @@ const Engine = (() => {
       const start = M === todayKey ? hoje : M + '-01', end = M + '-' + pad(daysIn(M));
       for (const g of tetoGroups(st)) {
         const limite = g.outros ? g.semanal * daysIn(M) / 7 : limTeto(g, M);
-        const doM = noMes(st.lancamentos, M).filter(l => inGroup(g, l));
+        const doM = noMes(st.lancamentos, M, st).filter(l => inGroup(g, l));
         const gasto = doM.reduce((s, l) => s + (Number(l.valor) || 0), 0);
         /* parte do teto que outra pessoa (ex.: Daniel) paga: o que ela ainda não pagou não sai do caixa da casa */
         const gastoFora = doM.filter(l => l.meio === 'fora' || (l.pagoPor && l.pagoPor !== 'Ana' && l.pagoPor !== 'Noemi')).reduce((s, l) => s + (Number(l.valor) || 0), 0);
@@ -819,7 +831,7 @@ const Engine = (() => {
     return { start:iso(a), end:iso(b), daysLeft: 7 - wd };
   }
 
-  return { CATEGORIAS, cartaoDe, cajuAt, limTeto, normCat, noMes, cashDate, meioInfo, cartoes, tetoGroups, addMonth, daysIn, addDays, diffDays, eventsOfMonth, project, capacity, totals, weekOf, r2, stockInfo, compraDepois, produtos, normName, baseQty };
+  return { CATEGORIAS, cartaoDe, cajuAt, limTeto, normCat, noMes, cashDate, meioInfo, cartoes, tetoGroups, addMonth, daysIn, addDays, diffDays, eventsOfMonth, project, capacity, totals, weekOf, r2, stockInfo, compraDepois, competenciasDe, produtos, normName, baseQty };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
 
@@ -1396,7 +1408,7 @@ function dvItens(M){
     out.push({ nome:p.nome, cat:E.normCat(p.grupo), pessoa:p.pessoa || '', valor:v, por:'casa', data:p.data || '', prev:(p.data || '') > H });
   }
   for (const l of S.lancamentos) {
-    let v; if (l.competencias && l.competencias[M] != null) v = Number(l.competencias[M]); else if (!l.competencias && (l.data || '').slice(0, 7) === M) v = Number(l.valor); else continue;
+    const cc = E.competenciasDe(S, l); let v; if (cc && cc[M] != null) v = Number(cc[M]); else if (!cc && (l.data || '').slice(0, 7) === M) v = Number(l.valor); else continue;
     if (!v) continue;
     const por = (l.meio === 'fora' || (l.pagoPor && l.pagoPor !== 'Ana' && l.pagoPor !== 'Noemi')) ? 'Daniel' : 'casa';
     if (Array.isArray(l.partes) && l.partes.length && Number(l.valor)) { const k = v / Number(l.valor); for (const pt of l.partes) out.push({ nome:(l.desc || '') + ': ' + (pt.desc || ''), cat:E.normCat(pt.cat || l.cat), pessoa:pt.pessoa || l.pessoa || '', valor:Math.round(Number(pt.valor) * k * 100) / 100, por, data:l.data }); }
@@ -1617,7 +1629,7 @@ function renderCal(p){
 }
 
 function renderGastos(){
-  const list = E.noMes(S.lancamentos, month).sort((a, b) => b.data.localeCompare(a.data) || (b.at || 0) - (a.at || 0));
+  const list = E.noMes(S.lancamentos, month, S).sort((a, b) => b.data.localeCompare(a.data) || (b.at || 0) - (a.at || 0));
   const tot = list.filter(inTeto).reduce((s, l) => s + (Number(l.valor) || 0), 0);
   $('#gCount').textContent = list.length + (list.length === 1 ? ' lançamento' : ' lançamentos');
   $('#gList').innerHTML = list.length ? list.map(l => { const fora = l.meio === 'fora' || (l.pagoPor && l.pagoPor !== 'Ana' && l.pagoPor !== 'Noemi'); const mi = l.meio ? E.meioInfo(S, l.meio) : null;
@@ -2149,13 +2161,13 @@ const foldState = (() => { try { return JSON.parse(store.get('oc-fold') || '{}')
 const isFolded = k => (k in foldState) ? !!foldState[k] : !!FOLD_PADRAO[k];
 const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
 const FOLD_SUM = {
-  gastosmes: () => { const ls = E.noMes(S.lancamentos, month); return plural(ls.length, 'gasto lançado', 'gastos lançados') + ' · ' + fmt(ls.reduce((t, l) => t + (Number(l.valor) || 0), 0)) + ' · toque para ver a lista'; },
+  gastosmes: () => { const ls = E.noMes(S.lancamentos, month, S); return plural(ls.length, 'gasto lançado', 'gastos lançados') + ' · ' + fmt(ls.reduce((t, l) => t + (Number(l.valor) || 0), 0)) + ' · toque para ver a lista'; },
   compras: () => { const f = (S.compras || []).filter(i => !i.ok); return f.length ? plural(f.length, 'item para comprar', 'itens para comprar') + ' · toque para abrir' : 'tudo marcado'; },
   grupos: () => { const o = tetoResumo.filter(t => t.cls === 'over'); return o.length ? 'Passaram do teto: ' + o.map(t => t.nome + ' ' + t.pct + '%').join(' · ') : tetoResumo.length ? 'Todos os tetos dentro do limite' : ''; },
   lancar: () => 'Toque no título para abrir e lançar',
   importar: () => 'Os extratos entram sozinhos todo dia pelo Open Finance. Use só para uma conta que não está conectada.',
   proximos: () => { const n = $$('#nextList .row').length; const f = $('#nextList .row b'); return n ? plural(n, 'conta', 'contas') + ' a vencer · a próxima: ' + (f ? f.textContent : '') : 'Nada pendente'; },
-  tetos: () => tetos().map(t => { const g = E.noMes(S.lancamentos, month).filter(l => (t.cats || []).map(E.normCat).includes(E.normCat(l.cat))).reduce((s, l) => s + (Number(l.valor) || 0), 0); return t.nome.split(' ')[0] + ' ' + Math.round(g / (E.limTeto(t, month) || 1) * 100) + '%'; }).join(' · '),
+  tetos: () => tetos().map(t => { const g = E.noMes(S.lancamentos, month, S).filter(l => (t.cats || []).map(E.normCat).includes(E.normCat(l.cat))).reduce((s, l) => s + (Number(l.valor) || 0), 0); return t.nome.split(' ')[0] + ' ' + Math.round(g / (E.limTeto(t, month) || 1) * 100) + '%'; }).join(' · '),
   semana: () => { const teto = Number(S.config.tetoSemanal) || 0, w = E.weekOf(today()); const g = S.lancamentos.filter(l => inTeto(l) && l.data >= w.start && l.data <= w.end).reduce((s, l) => s + (Number(l.valor) || 0), 0); return 'Gasto ' + fmt(g) + ' de ' + fmt(teto) + ' · ' + (g <= teto ? 'ainda pode ' + fmt(teto - g) : 'passou ' + fmt(g - teto)); },
   dinheiro: () => { const c = S.config || {}; const rs = S.reservas || []; const tot = rs.reduce((x, r) => x + (Number(r.saldo) || 0), 0); const dv = (S.dividas || []).reduce((x, d) => x + (Number(d.saldo) > 0 ? Number(d.saldo) : 0), 0); return 'Contas ' + fmt(c.saldoInicial) + (c.saldoData ? ' em ' + dm(c.saldoData) : '') + ' · reservas ' + fmt(tot) + ' · patrimônio líquido ' + fmt(tot + (Number(c.saldoInicial) || 0) - dv); },
   faturas: () => fatResumo.length ? fatResumo.map(f => f.c.nome.replace(/^Cartão /, '') + ' ' + dm(f.date) + ' ' + fmt0(f.itens.reduce((y, r) => y - r.valor, 0))).join(' · ') : 'Nenhuma fatura a vencer',
@@ -2208,7 +2220,7 @@ function competencia(key){
     if (v > 0) rows.push({ key:'r:' + r.id + ':' + key, date:key + '-' + String(r.dia || 1).padStart(2, '0'), nome:r.nome, sub:'pago adiantado', grupo:r.tipo === 'receita' ? 'Receitas' : E.normCat(r.grupo), valor:r.tipo === 'receita' ? v : -v }); }
   /* dia a dia: tetos inteiros (o que já foi gasto + o que falta), sem o que outra pessoa pagou */
   const fora = l => l.meio === 'fora' || (l.pagoPor && l.pagoPor !== 'Ana' && l.pagoPor !== 'Noemi');
-  const lm = E.noMes(S.lancamentos, key).filter(l => Number(l.valor) > 0);
+  const lm = E.noMes(S.lancamentos, key, S).filter(l => Number(l.valor) > 0);
   const gs = E.tetoGroups(S), aberto = key >= today().slice(0, 7);
   const inG = (g, l) => g.cats.includes(E.normCat(l.cat));
   const soma = ls => ls.reduce((x, l) => x + Number(l.valor), 0);
@@ -2232,7 +2244,7 @@ function renderGrupos(){
   const el = $('#grpPanel'); if (!el) return;
   const key = month, dim = E.daysIn(key), hojeK = today().slice(0, 7), dia = key === hojeK ? Number(today().slice(8)) : key < hojeK ? dim : 0;
   const rows = competencia(key).filter(r => r.valor < 0);
-  const ls = E.noMes(S.lancamentos, key), gs = E.tetoGroups(S), sem = Number(S.config.tetoSemanal) || 0;
+  const ls = E.noMes(S.lancamentos, key, S), gs = E.tetoGroups(S), sem = Number(S.config.tetoSemanal) || 0;
   const inG = (g, l) => g.outros ? inTeto(l) : g.cats.includes(E.normCat(l.cat));
   const tInfo = new Map();
   for (const g of gs) {
