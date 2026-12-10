@@ -781,11 +781,19 @@ const Engine = (() => {
   const diffDays = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5);
 
   /* estoque de remédios e fraldas: quanto tem, quando acaba, quanto custa */
+  /* compra entra no saldo se for depois da última contagem. No mesmo dia da contagem (Ana, 10/12/2026: contou 5 Tena e registrou 32
+     no mesmo dia, e o saldo não mudou), vale a hora: compra registrada depois da contagem entra; contagem feita depois já inclui a compra */
+  function compraDepois(c, item){
+    const base = item.estoqueData; if (!base) return false;
+    if (c.data > base) return true;
+    if (c.data < base) return false;
+    return Number(c.at) > 0 && !(Number(item.estoqueAt) >= Number(c.at));
+  }
   function stockInfo(item, compras, onDate){
     const cs = (compras || []).filter(c => c.itemId === item.id).sort((a, b) => (a.data || '').localeCompare(b.data || ''));
     const base = item.estoqueData || null, porDia = (item.grupoConsumo && Number(item.porDiaMedido)) || Number(item.porDia) || Number(item.porDiaMedido) || 0; /* fraldas: a medida das contagens vale mais que o número informado */ /* sem dose fixa usa o consumo medido pelas contagens */
     let units = Number(item.estoqueAtual) || 0;
-    if (base) for (const c of cs) if (c.data > base) units += Number(c.unidades) || 0;
+    if (base) for (const c of cs) if (compraDepois(c, item)) units += Number(c.unidades) || 0;
     const priced = cs.filter(c => Number(c.valor) > 0 && Number(c.unidades) > 0).map(c => ({ ...c, un: c.valor / c.unidades }));
     const last = priced[priced.length - 1] || null;
     let best = null; for (const c of priced) if (!best || c.un < best.un) best = c;
@@ -1122,7 +1130,7 @@ const Engine = (() => {
     return { start:iso(a), end:iso(b), daysLeft: 7 - wd };
   }
 
-  return { CATEGORIAS, cartaoDe, cajuAt, limTeto, normCat, noMes, cashDate, meioInfo, cartoes, tetoGroups, addMonth, daysIn, addDays, diffDays, eventsOfMonth, project, capacity, totals, weekOf, r2, stockInfo, produtos, normName, baseQty };
+  return { CATEGORIAS, cartaoDe, cajuAt, limTeto, normCat, noMes, cashDate, meioInfo, cartoes, tetoGroups, addMonth, daysIn, addDays, diffDays, eventsOfMonth, project, capacity, totals, weekOf, r2, stockInfo, compraDepois, produtos, normName, baseQty };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
 
@@ -1484,7 +1492,7 @@ document.addEventListener('click', async ev => {
   if (b.dataset.eqok) { const id = b.dataset.eqok, l = S.lancamentos.find(x => x.id === id); if (!l) return;
     const item = (document.querySelector('[data-eqitem="' + CSS.escape(id) + '"]') || {}).value, q = parseBR((document.querySelector('[data-eqq="' + CSS.escape(id) + '"]') || {}).value || '');
     if (!item) { toast('Escolha o item do estoque.'); return; } if (!(q > 0)) { toast('Informe a quantidade.'); return; }
-    try { await put('estoqueCompras', { id:'c-' + id, itemId:item, data:l.data, unidades:q, valor:Number(l.valor), lancamento:l.id, obs:'Do banco: ' + (l.desc || '') + ' (quantidade informada pela Ana)' });
+    try { await put('estoqueCompras', { id:'c-' + id, itemId:item, data:l.data, unidades:q, valor:Number(l.valor), lancamento:l.id, at:Date.now(), obs:'Do banco: ' + (l.desc || '') + ' (quantidade informada pela Ana)' });
       const k = pgChave(l.desc || ''); if (k) await retry(() => db.doc('config/geral').set({...S.config, lojaEstoque:{...(S.config.lojaEstoque || {}), [k]:item}}));
       toast('Lançado no estoque.'); } catch (x) { toast(errMsg(x)); } return; }
   /* previsão que não vai acontecer: zera só este mês (nada é apagado) */
@@ -2344,12 +2352,12 @@ function countEst(it){
       }
       /* consumo real: contagem anterior + compras no meio − contagem nova, dividido pelos dias */
       if (it.estoqueData && dNova > it.estoqueData && E.diffDays(it.estoqueData, dNova) >= 5) {
-        const entrou = S.estoqueCompras.filter(c => c.itemId === it.id && c.data > it.estoqueData && c.data <= dNova).reduce((x, c) => x + (Number(c.unidades) || 0), 0);
+        const entrou = S.estoqueCompras.filter(c => c.itemId === it.id && E.compraDepois(c, it) && c.data <= dNova).reduce((x, c) => x + (Number(c.unidades) || 0), 0);
         const usado = (Number(it.estoqueAtual) || 0) + entrou - q, dias = E.diffDays(it.estoqueData, dNova);
         if (usado >= 0) { extra.porDiaMedido = Math.round(usado / dias * 100) / 100; extra.medidoEm = dNova; }
       }
       const hist = [...(it.contagens || []), { data:dNova, qtd:q }].slice(-8);
-      try { await put('estoque', {...it, ...extra, contagens:hist, estoqueAtual:q, estoqueData:dNova}); closeSheet();
+      try { await put('estoque', {...it, ...extra, contagens:hist, estoqueAtual:q, estoqueData:dNova, estoqueAt:Date.now()}); closeSheet();
         if (alertaTxt) { openSheet('<h2>Contagem salva, mas confira: ' + esc(it.nome) + '</h2><p>' + alertaTxt + '</p><p class="hint">A contagem nova já está valendo; o app recalcula quando acaba a partir dela.</p><div class="actions"><button class="btn primary" type="button" id="alOk">Entendi</button></div>', () => { $('#alOk').onclick = closeSheet; }); return; }
         toast(extra.porDiaMedido != null ? 'Estoque atualizado. Consumo medido: ' + String(extra.porDiaMedido).replace('.', ',') + ' por dia.' : 'Estoque atualizado.'); } catch (x) { $('#cErr').textContent = errMsg(x); }
     };
@@ -2375,11 +2383,11 @@ function buyEst(it){
       const data = $('#bData').value || today(), cx = Number($('#bCx').value), por = Number($('#bPor').value), valor = Math.abs(parseBR($('#bVal2').value)) || 0;
       if (!(cx > 0) || !(por > 0)) { $('#bErr2').textContent = 'Informe quantas caixas e quantas unidades vêm em cada.'; return; }
       const unidades = cx * por, loja = $('#bLoja').value.trim();
-      const compra = {id:slug(it.nome + '-' + data), itemId:it.id, data, embalagens:cx, unidades, valor, loja:loja || null};
+      const compra = {id:slug(it.nome + '-' + data), itemId:it.id, data, embalagens:cx, unidades, valor, loja:loja || null, at:Date.now()};
       try {
         await put('estoqueCompras', compra);
         const upd = {...it, porEmbalagem:it.porEmbalagem || por};
-        if (!it.estoqueData) { upd.estoqueAtual = unidades; upd.estoqueData = data; }
+        if (!it.estoqueData) { upd.estoqueAtual = unidades; upd.estoqueData = data; upd.estoqueAt = Date.now() + 1; }
         await put('estoque', upd);
         if ($('#bLanc').checked && valor > 0) await put('lancamentos', {id:slug('compra-' + it.nome), data, desc:it.nome + (loja ? ' (' + loja + ')' : ''), valor, cat:it.cat || 'Farmácia', meio:'cartao', at:Date.now(), origem:'estoque'});
         closeSheet(); toast('Compra registrada: ' + unidades + ' ' + (it.unidade || 'unidade') + 's.');
@@ -2787,7 +2795,7 @@ $('#notaForm').addEventListener('click', async e => {
         for (const [cat, v] of Object.entries(by)) await put('lancamentos', {id:slug('nota-' + cat), data, desc:(loja || 'Compra') + (Object.keys(by).length > 1 ? ' (' + cat.toLowerCase() + ')' : ''), valor:Math.round(v * 100) / 100, cat, meio:notaDraft.meio || 'cartao', at:Date.now(), notaId:id});
       }
       for (const [i, it, m] of estAdd) { const q = (notaDraft.estQ || {})[i], conf = m.duvida && q == null;
-        await put('estoqueCompras', {id:slug('c-' + m.e.id), itemId:m.e.id, data, unidades:q != null ? q : m.unidades, valor:Math.round(Number(it.preco) * 100) / 100, loja:loja || null, obs:'Pela notinha: ' + (it.descricao || it.produto), notaId:id, ...(conf ? { conferir:true } : {})}); }
+        await put('estoqueCompras', {id:slug('c-' + m.e.id), itemId:m.e.id, data, unidades:q != null ? q : m.unidades, valor:Math.round(Number(it.preco) * 100) / 100, loja:loja || null, obs:'Pela notinha: ' + (it.descricao || it.produto), notaId:id, at:Date.now(), ...(conf ? { conferir:true } : {})}); }
       closeNota(); toast('Notinha salva: ' + itens.length + ' itens, ' + fmt(total) + '.' + (estAdd.length ? ' Estoque atualizado: ' + estAdd.map(([, , m]) => m.e.nome.split(' ')[0]).join(', ') + '.' : ''));
     } catch (x) { $('#nErr').textContent = errMsg(x); e.target.disabled = false; }
   }
