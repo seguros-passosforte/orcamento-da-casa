@@ -545,13 +545,17 @@ const Engine = (() => {
       const [q, u] = baseQty(it.qtd, it.unidade); const preco = Number(it.preco) || 0;
       const p = m.get(k) || { key:k, nome:it.produto, unidade:u, compras:[], categoria:it.categoria || '' };
       const mc = it.marca ? String(it.marca).trim() : '';
-      p.compras.push({ data:n.data, loja:n.loja || '', qtd:q, preco, un: q > 0 ? preco / q : null, marca:mc, ruim: !!mc && marcas[k + '|' + normName(mc)] === 'ruim' });
+      p.compras.push({ data:n.data, loja:n.loja || '', qtd:q, u, preco, un: q > 0 ? preco / q : null, marca:mc, ruim: !!mc && marcas[k + '|' + normName(mc)] === 'ruim' });
       if (it.categoria) p.categoria = it.categoria;
       m.set(k, p);
     }
     const out = [];
     for (const p of m.values()) {
       p.compras.sort((a, b) => a.data.localeCompare(b.data));
+      /* preço só se compara na mesma medida: compra em outra unidade (ex.: bandeja x quilo) fica fora da média */
+      const cont = {}; for (const c of p.compras) cont[c.u || p.unidade] = (cont[c.u || p.unidade] || 0) + 1;
+      p.unidade = Object.keys(cont).sort((a, b) => cont[b] - cont[a])[0] || p.unidade;
+      for (const c of p.compras) if ((c.u || p.unidade) !== p.unidade) c.un = null;
       const priced = p.compras.filter(c => c.un != null && c.un > 0);
       p.ultimo = priced[priced.length - 1] || null;
       p.melhor = priced.filter(c => !c.ruim).reduce((b, c) => (!b || c.un < b.un) ? c : b, null);
@@ -2460,7 +2464,7 @@ $('#notaForm').addEventListener('click', async e => {
   if (e.target.id === 'nSave') {
     readDraftHeader();
     const estAdd = notaDraft.itens.map((it, i) => [i, it, estMatch(it)]).filter(([i, it, m]) => m && m.unidades > 0 && Number(it.preco) > 0 && !(notaDraft.semEst || []).includes(i));
-    const itens = notaDraft.itens.filter(i => String(i.produto || '').trim() && Number(i.preco) > 0).map(i => ({produto:String(i.produto).trim(), descricao:i.descricao || null, qtd:Number(i.qtd) || 1, unidade:i.unidade || 'un', preco:Math.round(Number(i.preco) * 100) / 100, categoria:i.categoria || 'Mercado', marca:i.marca ? String(i.marca).trim() : null}));
+    const itens = notaDraft.itens.filter(i => String(i.produto || '').trim() && Number(i.preco) > 0).map(i => ({produto:String(i.produto).trim(), descricao:i.descricao || null, qtd:Number(i.qtd) || 1, unidade:i.unidade || 'un', preco:Math.round(Number(i.preco) * 100) / 100, categoria:i.categoria || 'Mercado', marca:i.marca ? String(i.marca).trim() : null, ...(i.tamanho ? { tamanho:i.tamanho } : {})}));
     if (!itens.length) { $('#nErr').textContent = 'Inclua pelo menos um item com nome e preço.'; return; }
     const total = Math.round(itens.reduce((s, i) => s + i.preco, 0) * 100) / 100;
     const data = notaDraft.data || today(), loja = (notaDraft.loja || '').trim();
@@ -2515,12 +2519,12 @@ async function readPhoto(inp){
   $('#photoBtn').classList.add('disabled');
   const names = prodList().map(p => p.nome).slice(0, 300);
   const prompt = 'A imagem é a foto de um cupom fiscal de compras de uma casa no Brasil (supermercado, sacolão, farmácia ou loja). Extraia os dados e responda SOMENTE com JSON neste formato:\n' +
-    '{"loja": string|null, "data": "AAAA-MM-DD"|null, "total": number|null, "itens": [{"descricao": "texto do item como está na nota", "produto": "nome genérico curto, sem marca, em português, com inicial maiúscula (ex.: Arroz, Feijão carioca, Detergente, Leite integral, Papel higiênico)", "qtd": number, "unidade": "un"|"kg"|"g"|"L"|"ml", "preco": number, "marca": "marca do produto como aparece na nota (ex.: Ypê, Italac, Piracanjuba) ou null para hortifrúti, carne de balcão, pão e itens sem marca", "categoria": "Mercado"|"Hortifruti"|"Açougue"|"Limpeza"|"Higiene"|"Outros"}]}\n' +
-    'Regras: "preco" é o valor total pago na linha, já com desconto. Quando o item é uma embalagem com peso ou volume (ex.: ARROZ 5KG, 2 unidades), use a quantidade total nessa medida (10, "kg"). Para itens pesados na balança use o peso em kg. Pacote com várias unidades (ex.: PAPEL HIG C/12, ESPONJA C/4, 2 pacotes de C/12 = 24) use o total de unidades de dentro do pacote (12, "un"). Saco de fruta vendido por peso (ex.: LARANJA kg SC10) use o peso do saco (10, "kg"). Bandeja ou maço (ex.: CENOURA BJA, CHEIRO VERDE) é 1 "un" por bandeja. Para itens contados sem medida use "un". Ignore linhas de troco, pagamento e impostos. Números com ponto decimal. A data impressa em nota brasileira está em DD/MM/AAAA (dia primeiro): 03/11/2026 é 3 de novembro, "data": "2026-11-03".\n' +
+    '{"loja": string|null, "data": "AAAA-MM-DD"|null, "total": number|null, "itens": [{"descricao": "texto do item como está na nota", "produto": "nome principal do produto, sem marca e sem variedade, com inicial maiúscula, seguido do tamanho da embalagem quando for embalado (ex.: Arroz 5 kg, Café 500 g, Leite desnatado 1 L, Papel higiênico 12 rolos, Detergente 500 ml); item a granel pesado na balança fica sem tamanho (ex.: Acém, Banana, Tomate)", "qtd": number, "unidade": "un"|"kg"|"g"|"L"|"ml", "tamanho": "tamanho da embalagem (ex.: 5 kg, 500 g, 12 rolos) ou null se for a granel", "preco": number, "marca": "marca do produto como aparece na nota (ex.: Ypê, Italac, Piracanjuba) ou null para hortifrúti, carne de balcão, pão e itens sem marca", "categoria": "Mercado"|"Hortifruti"|"Açougue"|"Limpeza"|"Higiene"|"Outros"}]}\n' +
+    'Regras: "preco" é o valor total pago na linha, já com desconto. Produto embalado conta por embalagem: "qtd" é o número de embalagens e "unidade" é "un", e o tamanho vai no nome (ex.: ARROZ 5KG, 2 unidades = produto "Arroz 5 kg", qtd 2, "un"; PAPEL HIG C/12 = "Papel higiênico 12 rolos", qtd 1, "un"). Só o que é vendido a granel, pesado na balança (carne, fruta, verdura, frios, pão por quilo), usa o peso em kg e fica sem tamanho no nome. Saco de fruta vendido por peso (ex.: LARANJA kg SC10) é a granel: use o peso (10, "kg"). Bandeja ou maço (ex.: CENOURA BJA, CHEIRO VERDE) é 1 "un" por bandeja. Para itens contados sem medida use "un". Ignore linhas de troco, pagamento e impostos. Números com ponto decimal. A data impressa em nota brasileira está em DD/MM/AAAA (dia primeiro): 03/11/2026 é 3 de novembro, "data": "2026-11-03".\n' +
     (names.length ? 'Produtos que a casa já compra (use exatamente o mesmo nome quando for o mesmo produto): ' + names.join('; ') : '');
   try {
     const r = await sample.json(prompt, {images:[file]});
-    const itens = Array.isArray(r?.itens) ? r.itens.map(i => ({produto:String(i.produto || i.descricao || '').slice(0, 80), descricao:i.descricao ? String(i.descricao).slice(0, 120) : null, qtd:Number(i.qtd) || 1, unidade:UN_NOTA.includes(i.unidade) ? i.unidade : (String(i.unidade).toLowerCase() === 'l' ? 'L' : 'un'), preco:Number(i.preco) || 0, categoria:CATS_NOTA.includes(i.categoria) ? i.categoria : 'Mercado'})) : [];
+    const itens = Array.isArray(r?.itens) ? r.itens.map(i => ({produto:String(i.produto || i.descricao || '').slice(0, 80), ...(i.tamanho ? { tamanho:String(i.tamanho).slice(0, 20) } : {}), descricao:i.descricao ? String(i.descricao).slice(0, 120) : null, qtd:Number(i.qtd) || 1, unidade:UN_NOTA.includes(i.unidade) ? i.unidade : (String(i.unidade).toLowerCase() === 'l' ? 'L' : 'un'), preco:Number(i.preco) || 0, categoria:CATS_NOTA.includes(i.categoria) ? i.categoria : 'Mercado'})) : [];
     if (!itens.length) { $('#photoState').textContent = 'Não consegui ler itens nessa foto. Tente uma foto mais nítida, com a nota inteira e bem iluminada, ou digite à mão.'; return; }
     notaDraft = {loja:r.loja ? String(r.loja).slice(0, 80) : '', data:fixNotaData(r.data), itens, totalNota:Number(r.total) || null, fromPhoto:true, lancar:true};
     renderNotaForm();
