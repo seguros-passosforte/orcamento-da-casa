@@ -3347,7 +3347,9 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados, cartaoTx }
     /* 2. gasto lançado no app (sem vínculo): o banco diz de onde saiu */
     if (saida) {
       const cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1;
-      const ls = S.lancamentos.filter(l => (!l.pluggy || (l.pluggyPend && cartao && l.meio === 'cartao:' + cartao)) && l.meio !== 'caju' && l.meio !== 'fora' && !usados.has('l:' + l.id) && l.data && Math.abs(E.diffDays(l.data, t.data)) <= 3 &&
+      const ls = S.lancamentos.filter(l => (!l.pluggy || (l.pluggyPend && cartao && l.meio === 'cartao:' + cartao)) && l.meio !== 'caju' && l.meio !== 'fora' && !usados.has('l:' + l.id) &&
+        /* Pix/débito não liga com gasto de cartão, e compra de um cartão não liga com gasto de outro (Ana, 11/12/2026: Pix de 100 tinha pegado a parcela do Salão) */
+        (cartao ? (!/^cartao:/.test(l.meio || '') || l.meio === 'cartao:' + cartao) : !/^cartao/.test(l.meio || '')) && l.data && Math.abs(E.diffDays(l.data, t.data)) <= 3 &&
         (Math.abs(Number(l.valor) - v) < 0.02 || (np > 1 && Math.abs(Number(l.valor) - v * np) <= 0.05 * np)));
       if (ls.length === 1) {
         const l = ls[0]; usados.add('l:' + l.id);
