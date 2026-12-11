@@ -3405,7 +3405,9 @@ function renderPgFila(){
     status = '<div class="kv"><span>Bancos no fim de ' + dm(dia) + '</span><span class="num">' + fmt(banco) + '</span></div><div class="kv"><span>App na mesma data</span><span class="num">' + (app == null ? '—' : fmt(app)) + '</span></div>' +
       (dif == null ? '' : Math.abs(dif) < 0.01 ? '<p class="hint pos" style="margin:2px 0 6px"><b>✓ O app é o espelho dos bancos.</b></p>' : '<p class="hint" style="margin:2px 0 6px;color:var(--warn)"><b>Diferença de ' + fmt(Math.abs(dif)) + '</b> (o banco tem ' + (dif < 0 ? 'menos' : 'mais') + '). As listas abaixo mostram de onde ela vem.</p>');
   }
-  if (!pgFila.length && !falta.length && !status && !pgFaturasCheck.length) { el.innerHTML = ''; return; }
+  /* só divergências (Ana, 11/12/2026): fatura que bate não aparece, e faturas de antes da conciliação começar ficam de fora */
+  const fatDiv = pgFaturasCheck.filter(f => f.venc >= PG_DESDE && (Math.abs(f.falta) >= 0.01 || f.semClass));
+  if (!pgFila.length && !falta.length && !status && !fatDiv.length) { el.innerHTML = ''; return; }
   const nomeConta = c => (c.cartao ? 'Cartão ' : '') + (CONTA_NOME[c.c.conta_app] || CONTA_NOME[c.cartao] || (E.cartoes(S).find(x => x.id === c.cartao) || {}).nome || c.c.conta_app);
   const cats = E.CATEGORIAS.filter(x => x !== 'Receitas' && x !== 'Empréstimos');
   const nPend = pgFila.length + falta.length;
@@ -3418,10 +3420,11 @@ function renderPgFila(){
         (f.duvida ? ' · pode ser: ' + f.duvida.map(e => esc(e.nome)).join(' ou ') : '') + (f.duplos ? ' · ' + f.duplos.length + ' lançamentos iguais no app' : '') + '</small>' +
         '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option' + (ap && ap.cat === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small' + (ap ? ' primary' : '') + '" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
         '<button class="btn small" type="button" data-pgign="' + i + '">' + (pgFamilia(t) ? 'Transferência entre contas' : 'Ignorar') + '</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div>' +
-    (pgFaturasCheck.length ? '<h3 style="margin:10px 0 2px">Faturas fechadas: total x compras</h3>' + pgFaturasCheck.sort((a, b) => a.venc.localeCompare(b.venc)).map(f =>
+    '<h3 style="margin:10px 0 2px">Faturas fechadas: total x compras ' + (fatDiv.length ? '(' + fatDiv.length + ')' : '✓') + '</h3>' + (fatDiv.length ? fatDiv.sort((a, b) => a.venc.localeCompare(b.venc)).map(f =>
       '<div class="kv"><span>' + esc(f.nome) + ' · ' + dm(f.venc) + '</span><span class="num">' + fmt(f.total) + '</span></div>' +
-      (Math.abs(f.falta) < 0.01 ? '<p class="hint pos" style="margin:0 0 4px">✓ ' + plural(f.n, 'compra detalhada', 'compras detalhadas') + ' somam o total' + (f.semClass ? ', ' + f.semClass + ' ainda sem categoria (acima)' : ', todas classificadas') + '.</p>'
-        : '<p class="hint" style="margin:0 0 4px;color:var(--warn)">O banco detalhou ' + fmt(f.soma) + ' em ' + plural(f.n, 'compra', 'compras') + '; <b>faltam ' + fmt(Math.abs(f.falta)) + '</b> que o banco não mandou item a item. Confira no app do banco o que compõe essa fatura e me diga.</p>')).join('') : '') +
+      (Math.abs(f.falta) < 0.01 ? '<p class="hint" style="margin:0 0 4px;color:var(--warn)">O total bate, mas ' + plural(f.semClass, 'compra ainda está', 'compras ainda estão') + ' sem categoria (acima).</p>'
+        : f.falta > 0 ? '<p class="hint" style="margin:0 0 4px;color:var(--warn)">O banco detalhou ' + fmt(f.soma) + ' em ' + plural(f.n, 'compra', 'compras') + '. <b>Faltam ' + fmt(f.falta) + '</b> em itens que o banco não mandou. Confira no app do banco o que compõe essa fatura e me diga.</p>'
+        : '<p class="hint" style="margin:0 0 4px;color:var(--warn)">O banco detalhou ' + fmt(f.soma) + ' em ' + plural(f.n, 'compra', 'compras') + ', <b>' + fmt(-f.falta) + ' a mais</b> que o total da fatura. Deve ter um desconto ou estorno que o banco não detalhou. Confira no app do banco e me diga.</p>')).join('') : '') +
     '<h3 style="margin:10px 0 2px">No app, falta no banco ' + (falta.length ? '(' + falta.length + ')' : '✓') + '</h3>' +
     (falta.length ? '<p class="hint">Está no app como pago ou gasto na conta, mas o banco não mostra. Se foi em outra data ou outro valor, toque no item para corrigir.</p><div class="ledger">' +
       falta.map(f => '<div class="row" style="grid-template-columns:48px minmax(0,1fr) auto;align-items:start"><span class="d">' + dm(f.data) + '</span><span class="t"><b>' + esc(f.nome) + '</b>' +
