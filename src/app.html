@@ -2934,8 +2934,11 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados, cartaoTx }
     const its = (cartaoTx || []).filter(t => t.account_id === f.account_id && ((t.metadata || {}).cartao || {}).billId === f.bill_id && !/pagamento de fatura|pagamento recebido|pagto fatura/i.test(t.descricao || ''));
     /* alguns bancos já descontam o estorno na fatura (soma com créditos), outros o mostram à parte (só as compras) */
     const soma0 = E.r2(its.reduce((x, t) => x + Number(t.valor || 0), 0)), soCompras = E.r2(its.filter(t => Number(t.valor) > 0).reduce((x, t) => x + Number(t.valor), 0));
-    const soma = Math.abs(Number(f.total) - soCompras) <= 0.011 ? soCompras : soma0, cid = c.conta_app.slice(7);
-    pgFaturasCheck.push({ cid, nome:((E.cartoes(S).find(x => x.id === cid) || {}).nome || cid).replace(/^Cartão /, ''), venc:f.vencimento, total:E.r2(Number(f.total)), soma, n:its.length,
+    const cid = c.conta_app.slice(7), ccf = E.cartoes(S).find(x => x.id === cid) || {}, mf = f.vencimento.slice(0, 7), vencApp = mf + '-' + String(Math.min(Number(ccf.vence) || 7, E.daysIn(mf))).padStart(2, '0');
+    /* item que o banco cobrou sem detalhar (ex.: anuidade), lançado no app com naFatura: entra na soma da fatura */
+    const extras = (S.lancamentos || []).filter(l => l.naFatura && l.meio === 'cartao:' + cid && E.cashDate(S, l.meio, l.data) === vencApp), somaExtra = E.r2(extras.reduce((x, l) => x + Number(l.valor || 0), 0));
+    const soma = E.r2((Math.abs(Number(f.total) - somaExtra - soCompras) <= 0.011 ? soCompras : soma0) + somaExtra);
+    pgFaturasCheck.push({ cid, nome:((E.cartoes(S).find(x => x.id === cid) || {}).nome || cid).replace(/^Cartão /, ''), venc:f.vencimento, total:E.r2(Number(f.total)), soma, n:its.length + extras.length,
       semClass:its.filter(t => !t.situacao && t.data >= PG_DESDE).length, falta:Math.abs(Number(f.total) - soma) <= 0.011 ? 0 : E.r2(Number(f.total) - soma) }); /* o banco manda o total com 4 casas: 1 centavo de arredondamento não é diferença */
   }
   if (JSON.stringify(fr) !== JSON.stringify(S.config.faturasReais || {})) { try { await retry(() => db.doc('config/geral').set({...S.config, faturasReais:fr})); } catch (e) {} }
