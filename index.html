@@ -1309,9 +1309,10 @@ function renderMes(p){
       '<p>O menor saldo é <b class="num">' + fmt(p.min.saldo) + '</b>' + (p.min.date ? ' em ' + dm(p.min.date) : '') + '. Termina em <b class="num">' + fmt(p.closing) + '</b>.</p>' + corpo);
   }
   const tt = today();
-  const buy = S.estoque.filter(i => i.ativo !== false).map(i => [i, E.stockInfo(i, S.estoqueCompras, tt)]).filter(([i, si]) => si.comprarAte && E.diffDays(tt, si.comprarAte) <= 7);
+  /* alerta de compra só para carnes e remédios (Ana, 11/12/2026): fraldas e itens do mercado ficam só na aba Estoque */
+  const buy = S.estoque.filter(i => i.ativo !== false && (E.normCat(i.cat || 'Farmácia') === 'Açougue' || (!i.grupoConsumo && E.normCat(i.cat || 'Farmácia') === 'Farmácia'))).map(i => [i, E.stockInfo(i, S.estoqueCompras, tt)]).filter(([i, si]) => si.comprarAte && E.diffDays(tt, si.comprarAte) <= 7);
   /* produtos de mercado que costumam acabar (aprendido pelas notinhas, depois de 2 compras com 10+ dias entre elas) */
-  const mercDue = prodList().filter(p => p.proxima && p.proxima <= E.addDays(tt, 3)).sort((a, b) => a.proxima.localeCompare(b.proxima));
+  const mercDue = [];
   if (buy.length || mercDue.length) {
     const atras = buy.filter(([i, si]) => si.comprarAte < tt).length + mercDue.filter(p => p.proxima < tt).length, n = buy.length + mercDue.length;
     h = aviso('comprar', 'warnb', '<b>' + plural(n, 'item para comprar', 'itens para comprar') + '</b>' + (atras ? ' <span>(' + plural(atras, 'atrasado', 'atrasados') + ')</span>' : ''),
