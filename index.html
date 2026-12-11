@@ -522,14 +522,16 @@ async function bancos(){
     if (!window.ocSaldosPluggy) return;
     const [{ data:itens }, { data:contas }] = await Promise.all([
       sb.from('pluggy_itens').select('item_id,status,atualizado_em'),
-      sb.from('pluggy_contas').select('item_id,tipo,saldo,conta_app,ignorar')]);
+      sb.from('pluggy_contas').select('item_id,tipo,saldo,conta_app,ignorar,bank_data')]);
     const ligadas = (contas || []).filter(c => c.tipo === 'BANK' && c.conta_app && !c.ignorar);
     if (!ligadas.length) return;
     const its = (itens || []).filter(i => ligadas.some(c => c.item_id === i.item_id));
     if (its.some(i => i.status !== 'UPDATED' || !i.atualizado_em)) return;
     const quando = its.map(i => i.atualizado_em).sort()[0];
     const d = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(quando));
-    const vals = {}; for (const c of ligadas) vals[c.conta_app] = Math.round(((vals[c.conta_app] || 0) + Number(c.saldo || 0)) * 100) / 100;
+    /* caixinhas da casa contam no saldo da conta (Ana, 11/12/2026: caixinha "Casa" do Mercado Pago). A Corretora fica de fora: é dinheiro da Passos Forte */
+    const caixinhas = c => ((c.bank_data || {}).reservedBalances || []).filter(r => !/corretora/i.test(r.name || '')).reduce((x, r) => x + (Number(((r.availableAmounts || [])[0] || {}).amount) || 0), 0);
+    const vals = {}; for (const c of ligadas) vals[c.conta_app] = Math.round(((vals[c.conta_app] || 0) + Number(c.saldo || 0) + caixinhas(c)) * 100) / 100;
     window.ocPluggyContas = vals;
     /* conferência de dia inteiro (pedido da Ana, 07/12/2026): saldo dos bancos no fim do dia anterior =
        saldo de agora menos o que já entrou/saiu hoje nas contas ligadas */
