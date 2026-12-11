@@ -3017,10 +3017,13 @@ window.ocPluggyAplicar = async ({ trans, contas, faturas, vinculados, cartaoTx }
         const ev = Math.abs(e.valor), dd = E.diffDays(e.date, t.data);
         if (v < ev - 0.01 || v > ev * 1.3 + 0.01 || dd < -10 || dd > 15) continue;
         const exato = Math.abs(v - ev) < 0.02;
-        if (!exato && !pgParecido(t.descricao, e)) continue;
-        cands.push({ e, exato, dist: Math.abs(dd) });
+        const parecido = pgParecido(t.descricao, e);
+        if (!exato && !parecido) continue;
+        cands.push({ e, exato, parecido, dist: Math.abs(dd) });
       }
       cands.sort((a, b) => (b.exato - a.exato) || a.dist - b.dist);
+      /* só valor igual, sem o nome bater, não dá baixa sozinho: pergunta (11/12/2026: Pix da Juliana e boleto da Icatu viraram baixa de outras contas) */
+      if (cands.length && !cands[0].parecido) { fila.push({ t, c, cartao, duvida: cands.slice(0, 3).map(x => x.e) }); continue; }
       if (cands.length && (cands.length === 1 || cands[0].exato !== cands[1].exato || cands[0].dist < cands[1].dist)) {
         const { e } = cands[0], m = e.date.slice(0, 7); usados.add(e.key); marcaPago(m, e.key, t.data);
         if (Math.abs(v - Math.abs(e.valor)) >= 0.02) {
@@ -3114,7 +3117,7 @@ function renderPgFila(){
         (ap ? (ap.sug ? ' · <b>sugestão do banco: ' + esc(ap.cat) + '</b>' : ' · <b>da última vez: ' + esc(ap.desc ? ap.desc + ' (' + ap.cat + ')' : ap.cat) + '</b>') : '') +
         (f.duvida ? ' · pode ser: ' + f.duvida.map(e => esc(e.nome)).join(' ou ') : '') + (f.duplos ? ' · ' + f.duplos.length + ' lançamentos iguais no app' : '') + '</small>' +
         '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + (saida ? '<select data-pgcat="' + i + '" style="max-width:170px"><option value="">Categoria…</option>' + cats.map(x => '<option' + (ap && ap.cat === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select><button class="btn small' + (ap ? ' primary' : '') + '" type="button" data-pglanca="' + i + '">Lançar</button>' : '<button class="btn small" type="button" data-pgent="' + i + '">Lançar como entrada</button>') +
-        '<button class="btn small" type="button" data-pgign="' + i + '">' + (pgFamilia(t) ? 'Transferência entre contas' : 'Ignorar') + '</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div>' +
+        (f.duvida ? f.duvida.map((e, j) => '<button class="btn small primary" type="button" data-pgbx="' + i + ':' + j + '">É ' + esc(e.nome) + '</button>').join('') : '') + '<button class="btn small" type="button" data-pgign="' + i + '">' + (pgFamilia(t) ? 'Transferência entre contas' : 'Ignorar') + '</button></span></span><span class="a ' + (saida ? 'neg' : 'pos') + '">' + (saida ? '-' : '+') + fmt(Math.abs(Number(t.valor))) + (np > 1 ? '<small>/mês</small>' : '') + '</span></div>'; }).join('') + '</div>' +
     '<h3 style="margin:10px 0 2px">Faturas fechadas: total x compras ' + (fatDiv.length ? '(' + fatDiv.length + ')' : '✓') + '</h3>' + (fatDiv.length ? fatDiv.sort((a, b) => a.venc.localeCompare(b.venc)).map(f =>
       '<div class="kv"><span>' + esc(f.nome) + ' · ' + dm(f.venc) + '</span><span class="num">' + fmt(f.total) + '</span></div>' +
       (Math.abs(f.falta) < 0.01 ? '<p class="hint" style="margin:0 0 4px;color:var(--warn)">O total bate, mas ' + plural(f.semClass, 'compra ainda está', 'compras ainda estão') + ' sem categoria (acima).</p>'
@@ -3142,6 +3145,11 @@ document.addEventListener('click', async ev => {
       renderPgFila(); } catch (x) { toast(errMsg(x)); } });
 });
 document.addEventListener('click', async ev => {
+  const bx = ev.target.closest('[data-pgbx]');
+  if (bx) { const [fi, j] = bx.dataset.pgbx.split(':').map(Number), f = pgFila[fi], e = f && f.duvida && f.duvida[j]; if (!e) return;
+    const t = f.t, m = e.date.slice(0, 7);
+    try { await retry(() => db.collection('pagos').doc(m).set({ itens:{...(S.pagos[m] || {}), [e.key]:t.data} })); await pgMarca(t.pluggy_id, e.key, 'baixa'); toast('Baixa: ' + e.nome + '.'); pgFila.splice(fi, 1); renderPgFila(); } catch (x) { toast(errMsg(x)); }
+    return; }
   const b = ev.target.closest('[data-pglanca],[data-pgign],[data-pgent]'); if (!b) return;
   const i = Number(b.dataset.pglanca ?? b.dataset.pgign ?? b.dataset.pgent), f = pgFila[i]; if (!f) return;
   const t = f.t, id8 = String(t.pluggy_id).slice(0, 8), cm = (t.metadata && t.metadata.cartao) || {}, np = Number(cm.totalInstallments) || 1;
