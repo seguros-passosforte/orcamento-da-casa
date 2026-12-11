@@ -1,3 +1,4 @@
+window.ocCaixinhas = c => ((c && c.bank_data || {}).reservedBalances || []).filter(r => !/corretora/i.test(r.name || '')).reduce((x, r) => x + (Number(((r.availableAmounts || [])[0] || {}).amount) || 0), 0);
 /* Ponte Supabase: login, trava com Face ID e o mesmo "db" que o app usava no Claude
    (db.collection(c).doc(id).set / delete / onSnapshot e db.doc('c/id')). */
 (() => {
@@ -148,18 +149,20 @@ async function bancos(){
   const desenha = async () => {
     const [{ data:itens }, { data:contas }] = await Promise.all([
       sb.from('pluggy_itens').select('item_id,banco,titular,status,atualizado_em'),
-      sb.from('pluggy_contas').select('account_id,item_id,nome,tipo,subtipo,numero,saldo,ignorar,conta_app')]);
+      sb.from('pluggy_contas').select('account_id,item_id,nome,tipo,subtipo,numero,saldo,ignorar,conta_app,bank_data')]);
     const fat = await proximasFaturas((contas || []).filter(c => c.tipo === 'CREDIT' && !c.ignorar));
     const its = itens || [], cs = (contas || []).filter(c => !c.ignorar);
     const ult = its.map(i => i.atualizado_em).filter(Boolean).sort().pop();
     /* total das próximas faturas de todos os cartões (a mesma que aparece em cada cartão) */
     const totFat = Math.round(Object.values(fat).reduce((a, f) => a + Number(f.valor || 0), 0) * 100) / 100;
-    const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + Number(c.saldo || 0), 0);
+    /* caixinhas da casa contam no saldo da conta (Ana, 11/12/2026: caixinha "Casa" do Mercado Pago). A Corretora fica de fora: é dinheiro da Passos Forte */
+    const cxa = window.ocCaixinhas, saldoC = c => Math.round((Number(c.saldo || 0) + (c.tipo === 'BANK' ? cxa(c) : 0)) * 100) / 100;
+    const caixa = cs.filter(c => c.tipo === 'BANK').reduce((a, c) => a + saldoC(c), 0);
     /* para a conciliação do app: até quando o banco mandou dados e o saldo de cada conta ligada */
     { const ate = its.map(i => i.atualizado_em).filter(Boolean).sort()[0];
       const ant = window.ocBancoInfo || {};
       window.ocBancoInfo = { movDepois: ant.movDepois, ate: ate ? new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(ate)) : null, quando: ate,
-        saldos: Object.fromEntries(cs.filter(c => c.tipo === 'BANK' && c.conta_app).map(c => [c.conta_app, Number(c.saldo || 0)])) }; }
+        saldos: Object.fromEntries(cs.filter(c => c.tipo === 'BANK' && c.conta_app).map(c => [c.conta_app, saldoC(c)])) }; }
     const linhas = its.map(i => {
       const cc = cs.filter(c => c.item_id === i.item_id);
       return '<div style="padding:6px 0;border-top:1px solid var(--rule)"><b>' + i.banco + ' ' + (i.titular || '') + '</b>' +
@@ -168,7 +171,7 @@ async function bancos(){
           (c.tipo === 'CREDIT' ? 'Cartão ' : (c.subtipo === 'SAVINGS_ACCOUNT' ? 'Poupança ' : 'Conta ')) + (c.numero ? '…' + String(c.numero).slice(-4) : '') +
           '</span>' + (c.tipo === 'CREDIT'
             ? (fat[c.account_id] ? '<span class="num neg" title="' + (fat[c.account_id].fechada ? 'fatura fechada' : 'fatura aberta, até agora') + '">' + brl(fat[c.account_id].valor) + ' <small class="muted">vence ' + fat[c.account_id].vence.slice(8) + '/' + fat[c.account_id].vence.slice(5, 7) + (fat[c.account_id].fechada ? '' : ', aberta') + '</small></span>' : '<span class="hint">—</span>')
-            : '<span class="num ' + (Number(c.saldo) >= 0 ? 'pos' : 'neg') + '">' + brl(c.saldo) + '</span>') + '</div>').join('') + '</div>';
+            : '<span class="num ' + (saldoC(c) >= 0 ? 'pos' : 'neg') + '">' + brl(saldoC(c)) + (cxa(c) ? ' <small class="muted">com caixinha ' + brl(cxa(c)) + '</small>' : '') + '</span>') + '</div>').join('') + '</div>';
     }).join('');
     box.innerHTML = '<summary style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Bancos</b>' +
       '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · faturas <span class="num neg">' + brl(totFat) + '</span> · ' + quando(ult) + '</span></summary>' +
@@ -236,8 +239,7 @@ async function bancos(){
     if (its.some(i => i.status !== 'UPDATED' || !i.atualizado_em)) return;
     const quando = its.map(i => i.atualizado_em).sort()[0];
     const d = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Sao_Paulo' }).format(new Date(quando));
-    /* caixinhas da casa contam no saldo da conta (Ana, 11/12/2026: caixinha "Casa" do Mercado Pago). A Corretora fica de fora: é dinheiro da Passos Forte */
-    const caixinhas = c => ((c.bank_data || {}).reservedBalances || []).filter(r => !/corretora/i.test(r.name || '')).reduce((x, r) => x + (Number(((r.availableAmounts || [])[0] || {}).amount) || 0), 0);
+    const caixinhas = window.ocCaixinhas;
     const vals = {}; for (const c of ligadas) vals[c.conta_app] = Math.round(((vals[c.conta_app] || 0) + Number(c.saldo || 0) + caixinhas(c)) * 100) / 100;
     window.ocPluggyContas = vals;
     /* conferência de dia inteiro (pedido da Ana, 07/12/2026): saldo dos bancos no fim do dia anterior =
