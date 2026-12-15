@@ -977,10 +977,11 @@ const Engine = (() => {
           dates.forEach(d => { if (d.slice(0, 7) === key) addRes(d, M, g, parte); });
         } else {
           /* compras do teto entram até o fechamento do cartão padrão no mês (não no último dia), para cair na fatura certa */
-          const ci = meioInfo(st, 'cartao').cartao || {};
-          let dRef = M + '-' + pad(Math.min(Number(ci.fecha) || daysIn(M), daysIn(M))); if (dRef < start) dRef = start;
-          const d = cashDate(st, 'cartao', dRef);
-          if (d.slice(0, 7) === key) addRes(d, M, g, falta);
+          /* o que falta gastar se espalha pelos dias que restam do mês: cada dia cai na fatura em que a compra cairia
+             (15/12/2026: o Nubank fecha no fim do mês e a reserva de janeiro estava indo para a fatura de 08/01) */
+          const porFat = new Map(); let nd = 0;
+          for (let d = start; d <= end; d = addDays(d, 1)) { const v = cashDate(st, 'cartao', d); porFat.set(v, (porFat.get(v) || 0) + 1); nd++; }
+          for (const [v, n] of porFat) if (v.slice(0, 7) === key) addRes(v, M, g, r2(falta * n / nd));
         }
       }
     }
