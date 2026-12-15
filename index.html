@@ -833,7 +833,7 @@ const Engine = (() => {
     let d0; try { d0 = cashDate(st, l.meio, l.data); } catch (x) { return null; }
     if (!d0) return null;
     const tot = Number(l.valor) || 0, base = Math.floor(tot / np * 100) / 100, out = {};
-    for (let j = 0; j < np; j++) { const m = addMonth(d0.slice(0, 7), j); out[m] = r2((out[m] || 0) + (j === np - 1 ? tot - base * (np - 1) : base)); }
+    for (let j = 0; j < np; j++) { const m = addMonth(d0.slice(0, 7), j); out[m] = r2((out[m] || 0) + (j === 0 ? tot - base * (np - 1) : base)); }
     return out;
   }
   function noMes(ls, M, st){
@@ -947,7 +947,7 @@ const Engine = (() => {
       const d0 = cashDate(st, l.meio, l.data), np = Math.max(1, Math.round(Number(l.parcelas) || 1)), tot = Number(l.valor);
       for (let j = 0; j < np; j++) {
         const d = j ? addMonth(d0.slice(0, 7), j) + '-' + d0.slice(8) : d0; if (d.slice(0, 7) !== key) continue;
-        const base = Math.floor(tot / np * 100) / 100, v = j === np - 1 ? r2(tot - base * (np - 1)) : base;
+        const base = Math.floor(tot / np * 100) / 100, v = j === 0 ? r2(tot - base * (np - 1)) : base; /* como os bancos: o centavo que sobra vai na 1ª parcela (ex.: 200,11 + 200,09 + 200,09) */
         const mi = meioInfo(st, l.meio), cat = normCat(l.cat), k = d + '|' + (mi.id || 'conta') + '|' + cat;
         const a = agg.get(k) || { date:d, mi, cat, total:0, n:0, ids:[] }; a.total += v; a.n++; a.ids.push({ id:l.id, v, j, np }); agg.set(k, a);
       }
