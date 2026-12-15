@@ -940,7 +940,8 @@ const Engine = (() => {
     /* gastos lançados: agrupados por dia e meio */
     const agg = new Map();
     for (const l of st.lancamentos || []) {
-      if (!l.data || l.data < desde || !(Number(l.valor) > 0)) continue;
+      /* crédito/estorno no cartão (valor negativo) diminui a fatura (15/12/2026: crédito de 13,15 da Drogaraia na fatura da Noemi) */
+      if (!l.data || l.data < desde || !(Number(l.valor) > 0 || (Number(l.valor) < 0 && /^cartao:/.test(l.meio || '')))) continue;
       /* pago com dinheiro de fora do caixa da casa (ex.: contas do Daniel): conta no teto, não no caixa */
       if (l.meio === 'fora' || (l.pagoPor && l.pagoPor !== 'Ana' && l.pagoPor !== 'Noemi')) continue;
       /* compra parcelada no cartão (campo parcelas): cada parcela sai numa fatura seguida */
