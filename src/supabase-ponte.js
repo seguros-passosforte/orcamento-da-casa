@@ -251,11 +251,14 @@ async function bancos(){
     window.ocPluggyContas = vals;
     /* conferência de dia inteiro (pedido da Ana, 07/12/2026): saldo dos bancos no fim do dia anterior =
        saldo de agora menos o que já entrou/saiu hoje nas contas ligadas */
-    try { const { data:hoje } = await sb.from('pluggy_transacoes').select('account_id,valor,status').gte('data', d);
+    try { const { data:hoje } = await sb.from('pluggy_transacoes').select('account_id,valor,status,descricao').gte('data', d);
       const ids = new Set(ligadas.map(c => c.account_id).filter(Boolean));
       const { data:acs } = await sb.from('pluggy_contas').select('account_id,tipo,conta_app,ignorar');
       const okIds = new Set((acs || []).filter(c => c.tipo === 'BANK' && c.conta_app && !c.ignorar).map(c => c.account_id));
-      const mov = (hoje || []).filter(t => okIds.has(t.account_id) && t.status !== 'PENDING').reduce((x, t) => x + Number(t.valor || 0), 0);
+      /* guardar ou tirar da caixinha da casa não muda o saldo, porque a caixinha já está somada; só a Corretora fica de fora
+         (16/12/2026: R$ 1.000 para a caixinha "Casa" apareciam como diferença na conciliação) */
+      const caixinhaCasa = t => /dinheiro (reservado|retirado)|caixinha|cofrinho/i.test(t.descricao || '') && !/corretora/i.test(t.descricao || '');
+      const mov = (hoje || []).filter(t => okIds.has(t.account_id) && t.status !== 'PENDING' && !caixinhaCasa(t)).reduce((x, t) => x + Number(t.valor || 0), 0);
       window.ocBancoInfo = { ...(window.ocBancoInfo || {}), ate:d, movDepois:Math.round(mov * 100) / 100, saldos:vals };
       if (window.ocRenderConcil) window.ocRenderConcil(); } catch (e) {}
     let tentativas = 0; const vai = () => { if (window.ocSaldosPluggy(vals, d, quando ? new Date(quando).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo', day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : d) === false && ++tentativas < 10) setTimeout(vai, 1500); };
