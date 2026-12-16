@@ -467,7 +467,11 @@ async function bancos(){
             : '<span class="num ' + (saldoC(c) >= 0 ? 'pos' : 'neg') + '">' + brl(saldoC(c)) + (cxa(c) ? ' <small class="muted">com caixinha ' + brl(cxa(c)) + '</small>' : '') + '</span>') + '</div>').join('') + '</div>';
     }).join('');
     box.innerHTML = '<summary style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Bancos</b>' +
-      '<span class="hint">contas <span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span> · faturas <span class="num neg">' + brl(totFat) + '</span> · ' + quando(ult) + '</span></summary>' +
+      /* cada rótulo junto do seu valor, um por linha (Ana, 15/12/2026: "faturas" ficava longe do total no celular) */
+      '<span class="hint" style="display:grid;grid-template-columns:auto auto;column-gap:8px;row-gap:2px;justify-items:end;align-items:baseline;text-align:right">' +
+        '<span>contas</span><span class="num ' + (caixa >= 0 ? 'pos' : 'neg') + '">' + brl(caixa) + '</span>' +
+        '<span>faturas</span><span class="num neg">' + brl(totFat) + '</span>' +
+        '<span style="grid-column:1 / -1">' + quando(ult) + '</span></span></summary>' +
       (linhas || '<p class="hint">Nenhum banco conectado.</p>') +
       '<p class="hint" style="margin-top:6px">Os bancos mandam os dados 1 vez por dia, por volta das 16h45 (última: ' + quando(ult) + '). O que você gastou depois disso aparece na próxima. ' + status + '</p>';
     box.open = aberto || box.open;
