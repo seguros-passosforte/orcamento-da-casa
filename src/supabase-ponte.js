@@ -198,8 +198,11 @@ async function bancos(){
       let [fy, fm] = ym(hy, hm - 1); let fecha = diaDe(fy, fm, cc.fecha); if (fecha < hoje) { [fy, fm] = ym(fy, fm + 1); fecha = diaDe(fy, fm, cc.fecha); }
       const [py, pm] = ym(fy, fm - 1), antes = diaDe(py, pm, cc.fecha);
       const [vy, vm] = cc.vence > cc.fecha ? [fy, fm] : ym(fy, fm + 1), vence = diaDe(vy, vm, cc.vence || 1);
-      const { data:ts } = await sb.from('pluggy_transacoes').select('valor,tipo,metadata').eq('account_id', c.account_id).gt('data', antes).lte('data', fecha);
-      const v = (ts || []).filter(t => !(t.metadata && t.metadata.cartao && t.metadata.cartao.billId)).reduce((a, t) => a + (t.tipo === 'CREDIT' ? -1 : 1) * Number(t.valor), 0);
+      const { data:ts } = await sb.from('pluggy_transacoes').select('valor,tipo,metadata,descricao').eq('account_id', c.account_id).gt('data', antes).lte('data', fecha);
+      /* no cartão a Pluggy manda compra positiva e crédito/estorno negativo. O pagamento da fatura anterior não é compra:
+         fica de fora (15/12/2026: os pagamentos de 07/12 estavam sendo somados e a fatura da Noemi aparecia com R$ 2.344,80) */
+      const ehPagamento = t => (t.metadata && t.metadata.operacao === 'PAGAMENTO_FATURA') || /pagamento (de fatura|recebido|efetuado)|pagto|pgto|d[eé]bito autom/i.test(t.descricao || '');
+      const v = (ts || []).filter(t => !(t.metadata && t.metadata.cartao && t.metadata.cartao.billId) && !ehPagamento(t)).reduce((a, t) => a + Number(t.valor), 0);
       out[c.account_id] = { valor:Math.round(v * 100) / 100, vence, fechada:false };
     }
     return out;
