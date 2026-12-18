@@ -1415,7 +1415,8 @@ function auditoria(){
   /* financeiro -> estoque (Ana, 07/12/2026): compra que veio do banco numa categoria que tem item de estoque pergunta a quantidade */
   { const comEst = new Map(); for (const e of S.estoque) if (e.ativo !== false) { const cat = E.normCat(e.matchCategoria || e.cat || 'Farmácia'); (comEst.get(cat) || comEst.set(cat, []).get(cat)).push(e); }
     const ligados = new Set(S.estoqueCompras.map(c => c.lancamento).filter(Boolean)), mapa = S.config.lojaEstoque || {};
-    for (const l of S.lancamentos) { if (!(l.pluggy || /^pluggy/.test(l.origem || '')) || !l.data || l.data < '2026-12-01' || ligados.has(l.id) || ok.has('eq:' + l.id)) continue;
+    /* gasto que já nasceu do estoque ou de uma notinha já deu entrada: não pergunta de novo (18/12/2026: Euthyrox entrou duas vezes) */
+    for (const l of S.lancamentos) { if (!(l.pluggy || /^pluggy/.test(l.origem || '')) || !l.data || l.data < '2026-12-01' || ligados.has(l.id) || ok.has('eq:' + l.id) || l.origem === 'estoque' || l.notaId) continue;
       const opc = comEst.get(E.normCat(l.cat)); if (!opc || !opc.length) continue;
       const k = pgChave(l.desc || ''), sug = mapa[k] && opc.find(e => e.id === mapa[k]) ? mapa[k] : (opc.length === 1 ? opc[0].id : '');
       /* já registrada à mão (sem gasto ligado) perto desta data: oferece ligar em vez de somar de novo (Ana, 18/12/2026) */
