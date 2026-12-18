@@ -1093,7 +1093,9 @@ function auditoria(){
     for (const l of S.lancamentos) { if (!(l.pluggy || /^pluggy/.test(l.origem || '')) || !l.data || l.data < '2026-12-01' || ligados.has(l.id) || ok.has('eq:' + l.id)) continue;
       const opc = comEst.get(E.normCat(l.cat)); if (!opc || !opc.length) continue;
       const k = pgChave(l.desc || ''), sug = mapa[k] && opc.find(e => e.id === mapa[k]) ? mapa[k] : (opc.length === 1 ? opc[0].id : '');
-      itens.push({ tipo:'estqb', l, opc, sug }); } }
+      /* já registrada à mão (sem gasto ligado) perto desta data: oferece ligar em vez de somar de novo (Ana, 18/12/2026) */
+      const ids = new Set(opc.map(e => e.id)), perto = S.estoqueCompras.filter(c => ids.has(c.itemId) && !c.lancamento && !c.notaId && c.data && Math.abs(E.diffDays(c.data, l.data)) <= 10);
+      itens.push({ tipo:'estqb', l, opc, sug, perto }); } }
   for (const c of S.estoqueCompras) if (c.conferir) { const e = S.estoque.find(x => x.id === c.itemId); itens.push({ tipo:'estq', c, nome:e ? e.nome : c.itemId, un:e && e.unidade === 'kg' ? 'kg' : ((e && e.unidade) || 'unidade') + 's' }); }
   /* d) conferência com o banco */
   const cf = (c.conferencias || []).slice(-1)[0];
@@ -1112,7 +1114,9 @@ function saudeAviso(aviso){
     if (it.tipo === 'estqb') return '<div class="sd"><p><b>Entrou no estoque?</b> ' + esc(it.l.desc || it.l.cat) + ' em ' + dm(it.l.data) + ' (' + fmt(Number(it.l.valor)) + ', ' + esc(E.normCat(it.l.cat)) + '). Quanto comprou?</p><div class="actions">' +
       '<select data-eqitem="' + esc(it.l.id) + '" style="max-width:190px">' + (it.sug ? '' : '<option value="">Qual item…</option>') + it.opc.map(e => '<option value="' + esc(e.id) + '"' + (e.id === it.sug ? ' selected' : '') + '>' + esc(e.nome) + '</option>').join('') + '</select>' +
       '<input type="text" inputmode="decimal" data-eqq="' + esc(it.l.id) + '" placeholder="qtd" style="width:70px;text-align:right"> <span class="hint" data-equn="' + esc(it.l.id) + '">' + esc(((it.opc.find(e => e.id === it.sug) || {}).unidade) || '') + '</span>' +
-      '<button class="btn small primary" type="button" data-eqok="' + esc(it.l.id) + '">Lançar no estoque</button><button class="btn small" type="button" data-sdok="eq:' + esc(it.l.id) + '">Não é de estoque</button></div></div>';
+      '<button class="btn small primary" type="button" data-eqok="' + esc(it.l.id) + '">Lançar no estoque</button><button class="btn small" type="button" data-sdok="eq:' + esc(it.l.id) + '">Não é de estoque</button></div>' +
+      (it.perto && it.perto.length ? '<p class="hint" style="margin-top:6px;color:var(--warn)">Atenção: já tem entrada no estoque sem gasto ligado. Se for a mesma compra, ligue em vez de lançar de novo:</p><div class="actions">' +
+        it.perto.map(c => '<button class="btn small" type="button" data-eqlink="' + esc(it.l.id) + '|' + esc(c.id) + '">É esta: ' + esc(((S.estoque.find(e => e.id === c.itemId) || {}).nome || '').split(' ').slice(0, 2).join(' ')) + ' ' + dm(c.data) + ' (' + String(c.unidades).replace('.', ',') + ')</button>').join('') + '</div>' : '') + '</div>';
     if (it.tipo === 'estq') return '<div class="sd"><p><b>Quantidade comprada:</b> ' + esc(it.nome) + ' em ' + dm(it.c.data) + ' (' + fmt(it.c.valor) + '). A nota não dizia quantas vêm no pacote. Quantas foram?</p><div class="actions"><input type="text" inputmode="decimal" data-sdq="' + esc(it.c.id) + '" value="' + String(it.c.unidades).replace('.', ',') + '" style="width:80px;text-align:right"> <span class="hint">' + esc(it.un) + '</span><button class="btn small primary" type="button" data-sdqok="' + esc(it.c.id) + '">Confirmar</button></div></div>';
     if (it.tipo === 'conf') return '<div class="sd"><p><b>O banco não bateu com o app:</b> em ' + dm(it.cf.data) + ' o app previa ' + fmt(it.cf.previsto) + ' e o banco tinha ' + fmt(it.cf.real) + ' (' + (it.cf.dif < 0 ? 'falta lançar uma saída de cerca de ' : 'falta lançar uma entrada de cerca de ') + fmt(Math.abs(it.cf.dif)) + ', ou uma conta prevista não saiu).</p><div class="actions"><button class="btn small" type="button" data-sdok="conf:' + esc(it.cf.em) + '">Já conferi</button></div></div>';
     return '';
@@ -1196,7 +1200,9 @@ function abrirBaixa(key){
 }
 async function auditOk(k){ try { await retry(() => db.doc('config/geral').set({...S.config, auditOk:[...new Set([...(S.config.auditOk || []), ...[].concat(k)])].slice(-200)})); } catch (x) { toast(errMsg(x)); } }
 document.addEventListener('click', async ev => {
-  const b = ev.target.closest('[data-sdok],[data-sddel],[data-sdcatok],[data-sdpay],[data-sdqok],[data-sdnao],[data-eqok]'); if (!b) return;
+  const b = ev.target.closest('[data-sdok],[data-sddel],[data-sdcatok],[data-sdpay],[data-sdqok],[data-sdnao],[data-eqok],[data-eqlink]'); if (!b) return;
+  if (b.dataset.eqlink) { const [lid, cid] = b.dataset.eqlink.split('|'), l = S.lancamentos.find(x => x.id === lid), c = S.estoqueCompras.find(x => x.id === cid); if (!l || !c) return;
+    try { await put('estoqueCompras', {...c, lancamento:l.id, valor:Number(c.valor) > 0 ? c.valor : Number(l.valor), obs:(c.obs ? c.obs + ' | ' : '') + 'Ligada à compra do banco ' + (l.desc || '') + ' em ' + dm(l.data)}); toast('Ligado à compra que já estava no estoque. Nada foi somado de novo.'); } catch (x) { toast(errMsg(x)); } return; }
   if (b.dataset.eqok) { const id = b.dataset.eqok, l = S.lancamentos.find(x => x.id === id); if (!l) return;
     const item = (document.querySelector('[data-eqitem="' + CSS.escape(id) + '"]') || {}).value, q = parseBR((document.querySelector('[data-eqq="' + CSS.escape(id) + '"]') || {}).value || '');
     if (!item) { toast('Escolha o item do estoque.'); return; } if (!(q > 0)) { toast('Informe a quantidade.'); return; }
@@ -1987,7 +1993,7 @@ function renderRem(){
     if (it.obs) lines.push('<span class="muted">' + esc(it.obs) + '</span>');
     return '<details class="est" data-est="' + esc(it.id) + '"' + (estAberto.has(it.id) ? ' open' : '') + '><summary><b>' + esc(it.nome) + '</b><span class="pill ' + cls + '">' + label + '</span></summary>' +
       '<div style="padding:0 0 12px 22px"><small style="display:block;line-height:1.6;color:var(--muted)">' + lines.join('<br>') + '</small>' +
-      '<span class="actions" style="margin-top:8px"><button class="btn small primary" type="button" data-buy="' + esc(it.id) + '">Registrar compra</button><button class="btn small" type="button" data-count="' + esc(it.id) + '">Contar estoque</button><button class="btn small" type="button" data-editest="' + esc(it.id) + '">Editar</button></span></div></details>';
+      '<span class="actions" style="margin-top:8px"><button class="btn small" type="button" data-count="' + esc(it.id) + '">Contar estoque</button><button class="btn small" type="button" data-editest="' + esc(it.id) + '">Editar</button></span></div></details>';
   };
   /* em ordem de quem acaba primeiro (Ana, 08/12/2026); sem data de fim vai para o fim da lista */
   const acaba = i => { const x = E.stockInfo(i, S.estoqueCompras, t); return x.acabaEm || '9999'; };
@@ -2503,6 +2509,8 @@ $('#notaForm').addEventListener('click', async e => {
         for (const [cat, v] of Object.entries(by)) await put('lancamentos', {id:slug('nota-' + cat), data, desc:(loja || 'Compra') + (Object.keys(by).length > 1 ? ' (' + cat.toLowerCase() + ')' : ''), valor:Math.round(v * 100) / 100, cat, meio:notaDraft.meio || 'cartao', at:Date.now(), notaId:id});
       }
       for (const [i, it, m] of estAdd) { const q = (notaDraft.estQ || {})[i], conf = m.duvida && q == null;
+        const ja = S.estoqueCompras.find(c => c.itemId === m.e.id && !c.lancamento && !c.notaId && c.data && Math.abs(E.diffDays(c.data, data)) <= 10);
+        if (ja) { await put('estoqueCompras', {...ja, notaId:id, obs:(ja.obs ? ja.obs + ' | ' : '') + 'Ligada à notinha de ' + dm(data) + ' (não somou de novo)'}); continue; }
         await put('estoqueCompras', {id:slug('c-' + m.e.id), itemId:m.e.id, data, unidades:q != null ? q : m.unidades, valor:Math.round(Number(it.preco) * 100) / 100, loja:loja || null, obs:'Pela notinha: ' + (it.descricao || it.produto), notaId:id, at:Date.now(), ...(conf ? { conferir:true } : {})}); }
       closeNota(); toast('Notinha salva: ' + itens.length + ' itens, ' + fmt(total) + '.' + (estAdd.length ? ' Estoque atualizado: ' + estAdd.map(([, , m]) => m.e.nome.split(' ')[0]).join(', ') + '.' : ''));
     } catch (x) { $('#nErr').textContent = errMsg(x); e.target.disabled = false; }
